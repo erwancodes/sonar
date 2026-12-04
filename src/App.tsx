@@ -4,7 +4,7 @@ import { DeviceTable, type Column } from "./components/DeviceTable";
 import { DetailPanel } from "./components/DetailPanel";
 import { AboutDialog, SettingsDialog } from "./components/Dialogs";
 import * as api from "./lib/api";
-import { DEFAULT_SETTINGS, deviceKey, ipToNumber, type Device, type NetInterface, type ScanDone, type ScanProgress, type Settings, type Source } from "./lib/types";
+import { DEFAULT_SETTINGS, deviceKey, homeInterface, type Device, type NetInterface, type ScanDone, type ScanProgress, type Settings, type Source } from "./lib/types";
 
 const VERSION = "0.1.0";
 type Tab = "digi" | "scan";
@@ -21,22 +21,33 @@ const secs = (ms: number) => `${(ms / 1000).toLocaleString("fr-FR", { minimumFra
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 const stamp = () => new Date().toISOString().slice(0, 16).replace("T", "_").replace(":", "h");
 
-const digiColumns: Column[] = [
-  { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "132px" },
-  { id: "model", label: "Modèle", value: (d) => d.model },
-  { id: "mac", label: "MAC", value: (d) => d.mac, numeric: true, width: "164px" },
-  { id: "gateway", label: "Passerelle", value: (d) => d.gateway, numeric: true, width: "124px" },
-  { id: "dhcp", label: "DHCP", value: (d) => (d.dhcp == null ? null : d.dhcp ? "Oui" : "Non"), width: "72px" },
-  { id: "firmware", label: "Firmware", value: (d) => d.firmware },
-  { id: "hostname", label: "Nom", value: (d) => d.hostname },
-];
-
-// Panneau ouvert : le détail montre déjà le reste, le tableau garde l'essentiel.
-const digiColumnsCompact: Column[] = [
-  { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "26%" },
-  { id: "model", label: "Modèle", value: (d) => d.model },
-  { id: "mac", label: "MAC", value: (d) => d.mac, numeric: true, width: "32%" },
-];
+// Le tableau Digi met en avant la question qui compte : l'appareil est-il joignable depuis ce PC ?
+function makeDigiColumns(isOutside: (d: Device) => boolean, compact: boolean): Column[] {
+  const range: Column = {
+    id: "range",
+    label: "Plage",
+    value: (d) => (isOutside(d) ? "Hors plage" : "Votre réseau"),
+    render: (d) => (isOutside(d) ? <span className="tag tag--out">Hors plage</span> : <span className="tag">Votre réseau</span>),
+    width: compact ? "30%" : "128px",
+  };
+  if (compact) {
+    // Panneau ouvert : le détail montre déjà le reste, le tableau garde l'essentiel.
+    return [
+      { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "30%" },
+      range,
+      { id: "model", label: "Modèle", value: (d) => d.model },
+    ];
+  }
+  return [
+    { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "132px" },
+    range,
+    { id: "model", label: "Modèle", value: (d) => d.model },
+    { id: "mac", label: "MAC", value: (d) => d.mac, numeric: true, width: "164px" },
+    { id: "dhcp", label: "DHCP", value: (d) => (d.dhcp == null ? null : d.dhcp ? "Oui" : "Non"), width: "72px" },
+    { id: "firmware", label: "Firmware", value: (d) => d.firmware },
+    { id: "hostname", label: "Nom", value: (d) => d.hostname },
+  ];
+}
 
 const scanColumns: Column[] = [
   { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "15%" },
@@ -218,13 +229,8 @@ export default function App() {
 
 
   const digiCount = list.filter((d) => d.isDigi).length;
-  const outside = list.filter(
-    (d) =>
-      !interfaces.some((i) => {
-        const m = ipToNumber(i.netmask);
-        return ((ipToNumber(d.ip) & m) >>> 0) === ((ipToNumber(i.ip) & m) >>> 0);
-      }),
-  ).length;
+  const isOutside = (d: Device) => !homeInterface(d.ip, interfaces);
+  const outside = list.filter(isOutside).length;
   const isRunning = running === source;
   const hasRun = isRunning || !!lastDone;
   const dash = "–";
@@ -387,7 +393,7 @@ export default function App() {
           {list.length > 0 ? (
             <DeviceTable
               devices={list}
-              columns={tab === "digi" ? (selectedDevice ? digiColumnsCompact : digiColumns) : scanColumns}
+              columns={tab === "digi" ? makeDigiColumns(isOutside, !!selectedDevice) : scanColumns}
               filter={filter}
               selectedKey={selected}
               onSelect={(d) => setSelected(deviceKey(d))}
@@ -407,7 +413,7 @@ export default function App() {
         </section>
       </main>
 
-      {selectedDevice && <DetailPanel device={selectedDevice} onClose={() => setSelected(null)} onOpen={openDevice} />}
+      {selectedDevice && <DetailPanel device={selectedDevice} interfaces={interfaces} onClose={() => setSelected(null)} onOpen={openDevice} />}
 
       {dialog === "settings" && (
         <SettingsDialog
@@ -451,7 +457,7 @@ function EmptyState({ tab, running, lastDone, prefix, onRetry, onScanTab }: Empt
         <h2 className="empty__title">{tab === "digi" ? "Aucun Digi n'a répondu" : "Aucun hôte actif"}</h2>
         <p className="empty__text">
           {tab === "digi"
-            ? `Rien en ${secs(lastDone.elapsedMs)}. Le multicast ADDP (UDP 2362) est peut-être bloqué par le pare-feu Windows, un switch ou un VLAN. Le scan réseau passe par ping, TCP et ARP et repère les Digi par leur MAC.`
+            ? `Rien en ${secs(lastDone.elapsedMs)}. Branchez de préférence le PC en câble sur le même switch que le Digi : en Wi-Fi, beaucoup de box ne relaient pas la requête ADDP (UDP 2362) vers leurs ports Ethernet. Vérifiez aussi que Sonar est autorisé dans le pare-feu Windows, réseaux publics compris. Le scan réseau, lui, repère les Digi de votre plage par leur MAC.`
             : `Personne n'a répondu sur ${prefix}.1 à .254. Vérifiez le préfixe, ou que ce PC est bien branché sur ce réseau.`}
         </p>
         {lastDone.errors.length > 0 && (

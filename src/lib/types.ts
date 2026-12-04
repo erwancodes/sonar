@@ -58,3 +58,12 @@ export function deviceKey(d: Device): string {
 export function ipToNumber(ip: string): number {
   return ip.split(".").reduce((acc, o) => acc * 256 + (Number(o) || 0), 0);
 }
+
+/** Interface du PC dont le sous-réseau contient cette IP, ou undefined si l'appareil est hors plage. */
+export function homeInterface(ip: string, interfaces: NetInterface[]): NetInterface | undefined {
+  const n = ipToNumber(ip);
+  return interfaces.find((i) => {
+    const m = ipToNumber(i.netmask);
+    return ((n & m) >>> 0) === ((ipToNumber(i.ip) & m) >>> 0);
+  });
+}

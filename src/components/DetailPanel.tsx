@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { Device } from "../lib/types";
+import type { Device, NetInterface } from "../lib/types";
+import { homeInterface } from "../lib/types";
 import { copyText } from "../lib/api";
 
 type Props = {
   device: Device;
+  interfaces: NetInterface[];
   onClose: () => void;
   onOpen: (d: Device) => void;
 };
@@ -25,7 +27,17 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-export function DetailPanel({ device: d, onClose, onOpen }: Props) {
+function prefixLen(mask?: string): number | null {
+  if (!mask) return null;
+  const bits = mask.split(".").map(Number);
+  if (bits.length !== 4 || bits.some((b) => Number.isNaN(b))) return null;
+  return bits.reduce((n, b) => n + b.toString(2).split("1").length - 1, 0);
+}
+
+export function DetailPanel({ device: d, interfaces, onClose, onOpen }: Props) {
+  const home = homeInterface(d.ip, interfaces);
+  const via = interfaces.find((i) => i.name === d.via) ?? interfaces[0];
+  const len = prefixLen(d.netmask);
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
@@ -62,6 +74,22 @@ export function DetailPanel({ device: d, onClose, onOpen }: Props) {
           Fermer
         </button>
       </div>
+
+      {!home && (
+        <section className="panel__note" aria-label="Appareil hors de votre plage">
+          <p className="panel__note-title">Hors de votre plage</p>
+          <p>
+            Ce Digi est en <span className="num">{d.ip}{len != null ? `/${len}` : ""}</span>
+            {via ? (
+              <>
+                , votre carte {via.name} en <span className="num">{via.ip}/{via.prefixLen}</span>
+              </>
+            ) : null}
+            . ADDP le trouve quand même, mais votre navigateur ne peut pas l'ouvrir tant que
+            les deux ne sont pas dans la même plage.
+          </p>
+        </section>
+      )}
 
       <dl className="panel__list">
         {rows

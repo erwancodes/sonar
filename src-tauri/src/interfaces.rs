@@ -45,12 +45,12 @@ pub fn list() -> Vec<Interface> {
     out
 }
 
-/// Liste (nom, IP) à utiliser pour l'ADDP. `only` restreint à une IP d'interface.
-pub fn targets(only: Option<&str>) -> Vec<(String, Ipv4Addr)> {
+/// Liste (nom, IP, masque) à utiliser pour l'ADDP. `only` restreint à une IP d'interface.
+pub fn targets(only: Option<&str>) -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
     list()
         .into_iter()
         .filter(|i| only.map_or(true, |o| o == i.ip))
-        .filter_map(|i| i.ip.parse().ok().map(|ip| (i.name, ip)))
+        .filter_map(|i| Some((i.name, i.ip.parse().ok()?, i.netmask.parse().ok()?)))
         .collect()
 }
 

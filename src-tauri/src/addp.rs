@@ -8,7 +8,7 @@
 //!
 //! La requête de découverte (type 0x0001) a pour payload une adresse MAC de filtre :
 //! `FF:FF:FF:FF:FF:FF` pour « tous les appareils ». Elle part en multicast sur
-//! `224.0.5.128:2362`. Les appareils répondent en unicast (type 0x0002) avec une suite de
+//! `224.0.5.128:2362` (Sonar l'envoie aussi en broadcast). Les appareils répondent (type 0x0002) avec une suite de
 //! champs TLV : `tag (u8) | longueur (u8) | valeur`.
 //!
 //! Les tags viennent du dissecteur Wireshark `packet-addp.c` et des implémentations libres.
@@ -158,21 +158,55 @@ pub fn dedupe_key(d: &Device) -> String {
     d.mac.clone().unwrap_or_else(|| format!("ip:{}", d.ip))
 }
 
-fn make_socket(local: Ipv4Addr) -> std::io::Result<UdpSocket> {
+fn make_socket(local: Ipv4Addr, port: u16, join: bool) -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
-    s.bind(&SocketAddr::V4(SocketAddrV4::new(local, 0)).into())?;
+    s.set_broadcast(true)?;
+    s.bind(&SocketAddr::V4(SocketAddrV4::new(local, port)).into())?;
     s.set_multicast_if_v4(&local)?;
     s.set_multicast_ttl_v4(8)?;
     s.set_multicast_loop_v4(true)?;
+    if join {
+        s.join_multicast_v4(&MULTICAST_ADDR, &local)?;
+    }
     s.set_nonblocking(true)?;
     UdpSocket::from_std(s.into())
 }
 
-/// Lance une découverte ADDP sur chaque interface fournie, pendant `timeout`.
+/// Adresses où envoyer la requête : le groupe multicast, le broadcast général et le
+/// broadcast dirigé de l'interface. Un appareil configuré dans une autre plage ne voit
+/// pas forcément le multicast (switch qui le filtre, Wi-Fi qui le relaie mal), mais il
+/// reçoit toujours un broadcast de niveau 2.
+fn destinations(local: Ipv4Addr, netmask: Ipv4Addr) -> Vec<SocketAddr> {
+    let directed = Ipv4Addr::from(u32::from(local) | !u32::from(netmask));
+    let mut out = vec![MULTICAST_ADDR, Ipv4Addr::BROADCAST];
+    if directed != Ipv4Addr::BROADCAST && netmask != Ipv4Addr::BROADCAST {
+        out.push(directed);
+    }
+    out.into_iter().map(|a| SocketAddr::V4(SocketAddrV4::new(a, PORT))).collect()
+}
+
+async fn send_all(sock: &UdpSocket, request: &[u8], targets: &[SocketAddr]) -> (usize, Option<std::io::Error>) {
+    let mut ok = 0;
+    let mut err = None;
+    for t in targets {
+        match sock.send_to(request, t).await {
+            Ok(_) => ok += 1,
+            Err(e) => err = Some(e),
+        }
+    }
+    (ok, err)
+}
+
+/// Lance une découverte ADDP sur chaque interface fournie `(nom, IP, masque)`, pendant `timeout`.
 /// `on_device` est appelé dès qu'un nouvel appareil (dédoublonné par MAC) répond.
 /// Retourne la liste des erreurs par interface (envoi bloqué, socket impossible...).
-pub async fn discover<F>(interfaces: Vec<(String, Ipv4Addr)>, timeout: Duration, on_device: F) -> Vec<String>
+///
+/// Sur chaque interface, deux sockets écoutent : celle qui envoie (port éphémère, pour les
+/// réponses unicast) et une seconde sur le port ADDP 2362 abonnée au groupe, pour les
+/// appareils qui répondent en multicast ou en broadcast, ce que font ceux qui ne peuvent
+/// pas router une réponse unicast vers un PC hors de leur plage.
+pub async fn discover<F>(interfaces: Vec<(String, Ipv4Addr, Ipv4Addr)>, timeout: Duration, on_device: F) -> Vec<String>
 where
     F: Fn(Device) + Send + Sync + 'static,
 {
@@ -180,52 +214,82 @@ where
     let on_device = Arc::new(on_device);
     let deadline = Instant::now() + timeout;
     let request = build_discovery_request();
-    let target = SocketAddr::V4(SocketAddrV4::new(MULTICAST_ADDR, PORT));
 
-    let tasks = interfaces.into_iter().map(|(name, ip)| {
-        let seen = seen.clone();
-        let on_device = on_device.clone();
+    let mut tasks = Vec::new();
+    for (name, ip, mask) in interfaces {
+        let handle = {
+            let seen = seen.clone();
+            let on_device = on_device.clone();
+            let name = name.clone();
+            move |buf: &[u8], from: SocketAddr| {
+                if let Some(mut d) = parse_response(buf) {
+                    if d.ip == "0.0.0.0" {
+                        d.ip = from.ip().to_string();
+                    }
+                    d.via = Some(name.clone());
+                    if seen.lock().unwrap().insert(dedupe_key(&d)) {
+                        on_device(d);
+                    }
+                }
+            }
+        };
+
+        // Écoute du port ADDP : facultative (un autre outil Digi peut l'occuper sans
+        // SO_REUSEADDR), on continue sans elle.
+        if let Ok(listener) = make_socket(ip, PORT, true) {
+            let handle = handle.clone();
+            tasks.push(Box::pin(async move {
+                let mut buf = [0u8; 1500];
+                while let Ok(r) = tokio::time::timeout_at(deadline, listener.recv_from(&mut buf)).await {
+                    if let Ok((n, from)) = r {
+                        handle(&buf[..n], from);
+                    }
+                }
+                Ok::<(), String>(())
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>);
+        }
+
         let request = request.clone();
-        async move {
-            let sock = make_socket(ip).map_err(|e| format!("{name} ({ip}) : socket impossible, {e}"))?;
-            sock.send_to(&request, target)
-                .await
-                .map_err(|e| format!("{name} ({ip}) : envoi multicast refusé, {e}"))?;
+        let targets = destinations(ip, mask);
+        tasks.push(Box::pin(async move {
+            let sock = make_socket(ip, 0, false).map_err(|e| format!("{name} ({ip}) : socket impossible, {e}"))?;
+            let mut sent = 0;
+            let mut last_err = None;
+            let (ok, err) = send_all(&sock, &request, &targets).await;
+            sent += ok;
+            if err.is_some() {
+                last_err = err;
+            }
+            if sent == 0 {
+                return Err(format!(
+                    "{name} ({ip}) : envoi refusé, {}",
+                    last_err.map(|e| e.to_string()).unwrap_or_default()
+                ));
+            }
 
-            // Deuxième envoi 250 ms plus tard : l'UDP peut se perdre.
-            let resend_at = Instant::now() + Duration::from_millis(250);
-            let mut resent = false;
+            // Renvois à 250 ms puis 1 s : l'UDP peut se perdre, et un appareil occupé
+            // peut manquer la première requête.
+            let start = Instant::now();
+            let mut resends = [Duration::from_millis(250), Duration::from_millis(1000)].into_iter().peekable();
             let mut buf = [0u8; 1500];
             loop {
-                let wake = if resent { deadline } else { resend_at.min(deadline) };
+                let wake = resends.peek().map_or(deadline, |d| (start + *d).min(deadline));
                 match tokio::time::timeout_at(wake, sock.recv_from(&mut buf)).await {
-                    Ok(Ok((n, from))) => {
-                        if let Some(mut d) = parse_response(&buf[..n]) {
-                            if d.ip == "0.0.0.0" {
-                                d.ip = from.ip().to_string();
-                            }
-                            d.via = Some(name.clone());
-                            let fresh = seen.lock().unwrap().insert(dedupe_key(&d));
-                            if fresh {
-                                on_device(d);
-                            }
-                        }
-                    }
+                    Ok(Ok((n, from))) => handle(&buf[..n], from),
                     Ok(Err(_)) => {} // ex. WSAECONNRESET sous Windows : on continue d'écouter
                     Err(_) => {
                         if Instant::now() >= deadline {
                             break;
                         }
-                        if !resent {
-                            let _ = sock.send_to(&request, target).await;
-                            resent = true;
+                        if resends.next().is_some() {
+                            send_all(&sock, &request, &targets).await;
                         }
                     }
                 }
             }
-            Ok::<(), String>(())
-        }
-    });
+            Ok(())
+        }));
+    }
 
     futures::future::join_all(tasks)
         .await

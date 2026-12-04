@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 async fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| "192.168.1".into());
     let prefix = sonar_lib::scanner::parse_prefix(&arg).expect("préfixe invalide");
-    let local_ips = sonar_lib::interfaces::targets(None).into_iter().map(|(_, ip)| ip).collect();
+    let local_ips = sonar_lib::interfaces::targets(None).into_iter().map(|(_, ip, _)| ip).collect();
     let opts = sonar_lib::scanner::ScanOptions { prefix, timeout: Duration::from_millis(1000), local_ips };
     let start = Instant::now();
     let n = sonar_lib::scanner::scan(opts, Arc::new(AtomicBool::new(false)), |d| {

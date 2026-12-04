@@ -853,6 +853,21 @@ th[aria-sort="descending"] .sort {
   color: var(--muted);
 }
 
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tag--out {
+  background: var(--accent);
+  color: var(--on-accent-btn);
+}
+
 .table-empty {
   padding: 16px 4px;
   color: var(--muted);
@@ -964,6 +979,20 @@ th[aria-sort="descending"] .sort {
   align-items: center;
   gap: 8px;
   color: var(--muted);
+}
+
+.panel__note {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent-btn);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.panel__note-title {
+  font-weight: 500;
+  margin-bottom: 4px;
 }
 
 .panel__list {

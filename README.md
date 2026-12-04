@@ -23,7 +23,7 @@
 
 Sur un site industriel, un Digi Connect ME ou un PortServer dort souvent dans une armoire avec une IP fixe que plus personne ne connaît. Il ne répond pas au ping depuis votre sous-réseau, et l'outil officiel de découverte est lourd à installer.
 
-Sonar fait une chose : il envoie la requête **ADDP** (Advanced Device Discovery Protocol) en multicast sur chaque carte réseau, et liste ce qui répond. Les Digi répondent même quand leur IP n'est pas dans votre plage, ce qui permet de retrouver un appareil égaré en un clic.
+Sonar fait une chose : il envoie la requête **ADDP** (Advanced Device Discovery Protocol) sur chaque carte réseau, en multicast et en broadcast, et liste ce qui répond. Les Digi répondent même quand leur IP n'est pas dans votre plage : Sonar les marque « Hors plage » et explique pourquoi le navigateur ne peut pas encore les ouvrir. C'est fait pour retrouver un Digi dont on ne connaît pas l'adresse.
 
 ## Ce qu'il sait faire
 
@@ -64,7 +64,7 @@ Téléchargez la dernière version dans les [Releases](https://github.com/erwanc
 
 Windows 10 ou 11, 64 bits. WebView2 est déjà présent sur ces systèmes ; l'installeur le récupère s'il manque.
 
-> **Pare-feu.** Au premier lancement, Windows demande d'autoriser Sonar sur les réseaux privés. Acceptez, sinon les réponses ADDP (UDP 2362) sont bloquées et la découverte ne trouve rien.
+> **Pare-feu.** Au premier lancement, Windows demande d'autoriser Sonar. Acceptez, en cochant aussi les réseaux publics si votre Wi-Fi est classé public : sinon les réponses ADDP (UDP 2362) sont bloquées et la découverte ne trouve rien. Si vous avez fermé la fenêtre, Windows a créé une règle de blocage : supprimez-la dans « Pare-feu Windows Defender > Autoriser une application ».
 >
 > **SmartScreen.** Le binaire n'est pas signé : cliquez sur *Informations complémentaires* puis *Exécuter quand même*.
 
@@ -74,7 +74,7 @@ Windows 10 ou 11, 64 bits. WebView2 est déjà présent sur ces systèmes ; l'in
 2. **Scan réseau** : vérifiez le préfixe (pré-rempli avec celui de votre carte, par exemple `192.168.1`), puis lancez le scan.
 3. Cliquez sur une ligne pour le détail. `Ctrl+F` filtre la liste, *Exporter en CSV* enregistre la liste.
 
-Aucun Digi ne répond ? Vérifiez le pare-feu, puis que le multicast passe sur votre réseau (certains switchs managés le filtrent). Le scan réseau reste une solution de repli : il repère les Digi par leur MAC.
+Aucun Digi ne répond ? Vérifiez le pare-feu, puis branchez le PC **en câble** sur le même switch que le Digi : en Wi-Fi, beaucoup de box ne relaient pas la requête ADDP vers leurs ports Ethernet, et certains switchs managés filtrent le multicast. Le scan réseau reste une solution de repli : il repère par leur MAC les Digi de votre plage.
 
 ## Usage autorisé uniquement
 
