@@ -1,0 +1,98 @@
+use serde::{Deserialize, Serialize};
+
+/// Un appareil trouvé, soit par ADDP, soit par le scan de sous-réseau.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub ip: String,
+    pub mac: Option<String>,
+    pub is_digi: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netmask: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dhcp: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_ports: Vec<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    /// Interface locale par laquelle l'appareil a répondu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Addp,
+    Scan,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDone {
+    pub source: Source,
+    pub count: u32,
+    pub elapsed_ms: u64,
+    /// Interfaces sur lesquelles l'envoi a échoué (pare-feu, interface down...).
+    pub errors: Vec<String>,
+}
+
+/// Préfixe OUI attribué à Digi International.
+pub const DIGI_OUIS: &[&str] = &["00:40:9D"];
+
+pub fn is_digi_mac(mac: &str) -> bool {
+    let up = mac.to_ascii_uppercase().replace('-', ":");
+    DIGI_OUIS.iter().any(|oui| up.starts_with(oui))
+}
+
+pub fn format_mac(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digi_oui() {
+        assert!(is_digi_mac("00:40:9d:12:34:56"));
+        assert!(is_digi_mac("00-40-9D-12-34-56"));
+        assert!(!is_digi_mac("00:11:22:33:44:55"));
+    }
+
+    #[test]
+    fn mac_format() {
+        assert_eq!(format_mac(&[0, 0x40, 0x9d, 1, 2, 0xab]), "00:40:9D:01:02:AB");
+    }
+
+    #[test]
+    fn serializes_camel_case() {
+        let d = Device { ip: "10.0.0.2".into(), is_digi: true, source: Source::Scan, ..Default::default() };
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(json.contains("\"isDigi\":true"));
+        assert!(json.contains("\"source\":\"scan\""));
+    }
+}
