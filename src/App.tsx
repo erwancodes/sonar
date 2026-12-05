@@ -3,10 +3,13 @@ import { RunButton } from "./components/RunButton";
 import { DeviceTable, type Column } from "./components/DeviceTable";
 import { DetailPanel } from "./components/DetailPanel";
 import { AboutDialog, SettingsDialog } from "./components/Dialogs";
+import { UpdateCard, useUpdater } from "./components/Update";
 import * as api from "./lib/api";
 import {
   countRanges,
   DEFAULT_RANGES,
+  COMMON_RANGES,
+  MAX_DEEP_ADDRESSES,
   DEFAULT_SETTINGS,
   deviceKey,
   homeInterface,
@@ -21,14 +24,17 @@ import {
   type Store,
 } from "./lib/types";
 
-const VERSION = "0.2.0";
+const VERSION = __APP_VERSION__;
 const NPCAP_URL = "https://npcap.com/#download";
 type Tab = "digi" | "scan" | "deep";
 const STORE: Record<Tab, Store> = { digi: "addp", scan: "scan", deep: "arp" };
 
 function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("sonar.settings") ?? "{}") };
+    const saved: Partial<Settings> = JSON.parse(localStorage.getItem("sonar.settings") ?? "{}");
+    // v0.3 : l'ancien défaut (un /16 par plage) passe à tout l'espace privé.
+    if (saved.deepRanges === COMMON_RANGES) saved.deepRanges = DEFAULT_RANGES;
+    return { ...DEFAULT_SETTINGS, ...saved };
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -51,7 +57,9 @@ const vendorColumn = (width: string): Column => ({
 
 const duration = (n: number, pps: number) => {
   const s = Math.ceil(n / pps);
-  return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`;
+  if (s < 90) return `${s} s`;
+  const min = Math.round(s / 60);
+  return min < 90 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`;
 };
 
 // Le tableau Digi met en avant la question qui compte : l'appareil est-il joignable depuis ce PC ?
@@ -129,6 +137,7 @@ export default function App() {
   const [dialog, setDialog] = useState<"settings" | "about" | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const updater = useUpdater(settings.autoUpdate);
 
   // Thème
   useEffect(() => {
@@ -414,6 +423,7 @@ export default function App() {
         </section>
 
         <div className="rail__foot">
+          <UpdateCard updater={updater} />
           {!api.isTauri && !new URLSearchParams(location.search).has("shot") && (
             <p className="rail__note">Mode démo : appareils fictifs, aucun accès réseau.</p>
           )}
@@ -540,7 +550,7 @@ export default function App() {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog === "about" && <AboutDialog version={VERSION} onClose={() => setDialog(null)} />}
+      {dialog === "about" && <AboutDialog version={VERSION} updater={updater} onClose={() => setDialog(null)} />}
     </div>
   );
 }
@@ -699,7 +709,8 @@ type DeepFormProps = {
 };
 
 const PRESETS: Array<[string, string]> = [
-  ["Plages privées", DEFAULT_RANGES],
+  ["Tout le privé", DEFAULT_RANGES],
+  ["Courantes", COMMON_RANGES],
   ["Usine Moxa", "192.168.127.0/24"],
   ["Lien local", "169.254.0.0/16"],
 ];
@@ -716,7 +727,7 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
       </div>
     );
   }
-  const valid = total != null && total <= 1 << 22;
+  const valid = total != null && total <= MAX_DEEP_ADDRESSES;
   return (
     <form
       className="scan-form"
@@ -740,7 +751,7 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
         />
       </div>
       {!valid ? (
-        <p className="scan-form__hint">Des plages séparées par des virgules : 10.0.0.0/16, 192.168.127.0/24 ou 10.1.1.1-10.1.1.50. Quatre millions d'adresses au plus.</p>
+        <p className="scan-form__hint">Des plages séparées par des virgules : 10.0.0.0/16, 192.168.127.0/24 ou 10.1.1.1-10.1.1.50. 33 millions d'adresses au plus (deux /8).</p>
       ) : (
         <div className="chips" aria-label="Plages prêtes à l'emploi">
           {PRESETS.map(([label, value]) => (

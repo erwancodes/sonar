@@ -35,6 +35,10 @@ jobs:
 
       - name: Build
         run: npm run tauri build
+        env:
+          # Signe l'installeur pour la mise à jour automatique (clé minisign, sans mot de passe).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
 
       - name: Rassembler les binaires
         shell: pwsh
@@ -42,6 +46,24 @@ jobs:
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item src-tauri/target/release/sonar.exe release/Sonar-portable.exe
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe release/
+
+          # latest.json : lu par Sonar pour savoir s'il existe une version plus récente.
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
+          $sig = Get-Item "$($setup.FullName).sig" -ErrorAction Stop
+          $manifest = [ordered]@{
+            version   = $version
+            notes     = "Sonar $version"
+            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = (Get-Content $sig.FullName -Raw).Trim()
+                url       = "https://github.com/${{ github.repository }}/releases/download/v$version/$($setup.Name)"
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content release/latest.json -Encoding utf8NoBOM
+          Get-Content release/latest.json
 
       - uses: actions/upload-artifact@v4
         with:

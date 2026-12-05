@@ -96,6 +96,31 @@ export async function exportCsv(devices: Device[], suggested: string): Promise<s
   return path;
 }
 
+export type UpdateInfo = { version: string; current: string; notes: string | null; portable: boolean };
+
+export const RELEASES_URL = "https://github.com/erwancodes/sonar/releases/latest";
+
+/** Interroge latest.json sur GitHub. null si Sonar est à jour. */
+export async function checkUpdate(): Promise<UpdateInfo | null> {
+  if (!isTauri) return demo.update();
+  return (await core()).invoke<UpdateInfo | null>("check_update");
+}
+
+/** Télécharge et lance l'installeur ; Sonar se ferme puis redémarre à jour. pct = null si la taille est inconnue. */
+export async function installUpdate(onProgress: (pct: number | null) => void): Promise<void> {
+  if (!isTauri) return demo.install(onProgress);
+  const { listen } = await import("@tauri-apps/api/event");
+  const off = await listen<{ downloaded: number; total: number | null }>("update-progress", (e) => {
+    const { downloaded, total } = e.payload;
+    onProgress(total ? Math.min(100, Math.round((downloaded / total) * 100)) : null);
+  });
+  try {
+    await (await core()).invoke("install_update");
+  } finally {
+    off();
+  }
+}
+
 export async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);

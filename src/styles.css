@@ -330,6 +330,68 @@ ul {
   background: var(--row);
 }
 
+/* Mise à jour disponible : même vert que la tuile d'action, posé au-dessus des liens du rail. */
+.update {
+  margin: 0 0 10px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update :focus-visible {
+  outline-color: var(--accent-ink);
+}
+
+.update__title {
+  font-weight: 500;
+}
+
+.update__hint {
+  font-size: 13px;
+  line-height: 1.4;
+  opacity: 0.86;
+}
+
+.update .update__btn {
+  margin-top: 4px;
+  background: var(--accent-ink);
+  color: var(--accent-deep);
+}
+
+.update .update__btn:hover:not(:disabled) {
+  background: #eef1ea;
+}
+
+.update .update__btn:disabled {
+  opacity: 0.9;
+  cursor: progress;
+}
+
+.update__bar {
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.25);
+  overflow: hidden;
+}
+
+.update__bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent-ink);
+  transform-origin: left;
+  transition: transform 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update__bar span {
+    transition: none;
+  }
+}
+
 /* ---------- Tableau de bord ---------- */
 
 .board {
@@ -1244,6 +1306,17 @@ th[aria-sort="descending"] .sort {
 .about__lead {
   font-size: 18px;
   line-height: 1.4;
+}
+
+.about__update {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.about__error {
+  color: var(--danger);
 }
 
 .about__fine {

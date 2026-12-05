@@ -16,11 +16,11 @@
 
 use std::net::Ipv4Addr;
 
-/// Plages balayées par défaut : les plages privées et APIPA les plus courantes.
-/// L'adresse d'usine Moxa (192.168.127.254) est dans la première.
-pub const DEFAULT_RANGES: &[&str] = &["192.168.0.0/16", "169.254.0.0/16", "10.0.0.0/16", "172.16.0.0/16"];
-/// Au-delà, un balayage prend plus d'une demi-heure : on refuse.
-pub const MAX_ADDRESSES: u64 = 1 << 22;
+/// Plages balayées par défaut : tout l'espace privé (RFC 1918) et le lien local (APIPA),
+/// soit 17 956 864 adresses. L'adresse d'usine Moxa (192.168.127.254) en fait partie.
+pub const DEFAULT_RANGES: &[&str] = &["192.168.0.0/16", "169.254.0.0/16", "172.16.0.0/12", "10.0.0.0/8"];
+/// Deux /8 au plus : au-delà, même à plein débit, le balayage dure des heures.
+pub const MAX_ADDRESSES: u64 = 1 << 25;
 pub const NPCAP_URL: &str = "https://npcap.com/#download";
 
 /// Une plage `début..=fin` d'adresses IPv4.
@@ -75,7 +75,7 @@ pub fn parse_ranges(list: &[String]) -> Result<Vec<Range>, String> {
     let total: u64 = ranges.iter().map(Range::len).sum();
     if total > MAX_ADDRESSES {
         return Err(format!(
-            "{total} adresses à balayer : c'est trop (maximum {MAX_ADDRESSES}, soit un /10). Réduisez les plages."
+            "{total} adresses à balayer : c'est trop (maximum {MAX_ADDRESSES}, soit deux /8). Réduisez les plages."
         ));
     }
     Ok(ranges)
@@ -93,13 +93,47 @@ fn octet_rank(o: u8) -> u16 {
     }
 }
 
-/// Toutes les adresses des plages, sans doublon, dans l'ordre d'envoi.
-pub fn ordered_targets(ranges: &[Range]) -> Vec<u32> {
-    let mut v: Vec<u32> = ranges.iter().flat_map(|r| r.first..=r.last).collect();
-    v.sort_unstable();
-    v.dedup();
-    v.sort_by_key(|&ip| (octet_rank(ip as u8), ip));
-    v
+/// Les adresses à interroger, sans doublon, générées à la demande : 18 millions
+/// d'adresses ne tiennent pas en mémoire sans y laisser 70 Mo.
+///
+/// Ordre d'envoi : fin d'adresse par fin d'adresse (.1 de chaque /24, puis .254, .100…),
+/// les petites plages avant les grandes. Un 192.168.x.1 sort donc en quelques secondes,
+/// même quand tout 10.0.0.0/8 est à balayer derrière.
+pub struct Targets {
+    ranges: Vec<Range>,
+    len: u64,
+}
+
+impl Targets {
+    pub fn new(ranges: &[Range]) -> Self {
+        let mut sorted = ranges.to_vec();
+        sorted.sort_by_key(|r| r.first);
+        let mut merged: Vec<Range> = Vec::new();
+        for r in sorted {
+            match merged.last_mut() {
+                Some(m) if r.first as u64 <= m.last as u64 + 1 => m.last = m.last.max(r.last),
+                _ => merged.push(r),
+            }
+        }
+        merged.sort_by_key(|r| (r.len(), r.first));
+        let len = merged.iter().map(Range::len).sum();
+        Targets { ranges: merged, len }
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut endings: Vec<u8> = (0..=255).collect();
+        endings.sort_by_key(|&o| (octet_rank(o), o));
+        endings.into_iter().flat_map(move |o| {
+            self.ranges.iter().flat_map(move |r| {
+                let r = *r;
+                ((r.first >> 8)..=(r.last >> 8)).map(move |b| (b << 8) | o as u32).filter(move |ip| (r.first..=r.last).contains(ip))
+            })
+        })
+    }
 }
 
 /// Trame Ethernet de 60 octets : requête ARP « qui a `target` ? » venant de `src_mac`/`src_ip`.
@@ -464,7 +498,7 @@ mod imp {
     /// régulièrement. Bloquant : à lancer dans un thread dédié.
     pub fn sweep(
         adapter: &Adapter,
-        targets: &[u32],
+        targets: &Targets,
         pps: u32,
         cancel: Arc<AtomicBool>,
         on_reply: impl Fn(Ipv4Addr, [u8; 6]) + Send + 'static,
@@ -508,7 +542,8 @@ mod imp {
             })
         };
 
-        let total = targets.len() as u32;
+        let total = targets.len() as usize;
+        let mut addresses = targets.iter();
         let pps = pps.clamp(100, 20_000) as f64;
         let start = Instant::now();
         let mut sent = 0u32;
@@ -516,14 +551,14 @@ mod imp {
         let mut errors = 0u32;
         let mut batcher = tx.lib.sendqueue.as_ref().and_then(|f| Batch::new(f, MAX_BATCH));
         let mut i = 0usize;
-        while i < targets.len() {
+        while i < total {
             if cancel.load(Ordering::Relaxed) || (errors > 50 && sent == 0) {
                 break;
             }
             // Cadence : on envoie d'un coup tous les paquets dus à cet instant, puis on
             // dort si l'on est en avance. Un sleep Windows dure au moins 1 à 15 ms :
             // dormir avant chaque paquet plafonnerait le débit vers 200 paquets/s.
-            let due = ((start.elapsed().as_secs_f64() * pps) as usize + 1).min(targets.len());
+            let due = ((start.elapsed().as_secs_f64() * pps) as usize + 1).min(total);
             if due <= i {
                 let ahead = Duration::from_secs_f64((i + 1) as f64 / pps).saturating_sub(start.elapsed());
                 std::thread::sleep(ahead.clamp(Duration::from_millis(1), Duration::from_millis(20)));
@@ -531,20 +566,21 @@ mod imp {
             }
             let end = due.min(i + MAX_BATCH);
             let frames: Vec<[u8; 60]> =
-                targets[i..end].iter().map(|&t| build_arp_request(own_mac, src_ip, Ipv4Addr::from(t))).collect();
-            let ok = match batcher.as_mut() {
-                Some(b) => match b.send(&tx, &frames) {
-                    Some(n) => n,
-                    None => {
+                addresses.by_ref().take(end - i).map(|t| build_arp_request(own_mac, src_ip, Ipv4Addr::from(t))).collect();
+            let ok = loop {
+                match batcher.as_mut() {
+                    Some(b) => match b.send(&tx, &frames) {
+                        Some(n) => break n,
                         // File refusée par le pilote : on repasse paquet par paquet.
-                        batcher = None;
-                        continue;
+                        None => batcher = None,
+                    },
+                    None => {
+                        break frames
+                            .iter()
+                            .filter(|f| unsafe { (tx.lib.sendpacket)(tx.p, f.as_ptr(), f.len() as c_int) } == 0)
+                            .count() as u32
                     }
-                },
-                None => frames
-                    .iter()
-                    .filter(|f| unsafe { (tx.lib.sendpacket)(tx.p, f.as_ptr(), f.len() as c_int) } == 0)
-                    .count() as u32,
+                }
             };
             sent += ok;
             let failed = (frames.len() as u32).saturating_sub(ok);
@@ -555,12 +591,12 @@ mod imp {
                 }
             }
             if i / 512 != end / 512 {
-                on_progress(end as u32, total);
+                on_progress(end as u32, total as u32);
             }
             i = end;
         }
         drop(batcher);
-        on_progress(total, total);
+        on_progress(total as u32, total as u32);
         // Les dernières réponses arrivent en quelques centaines de millisecondes.
         let tail = Instant::now();
         while tail.elapsed() < Duration::from_millis(1500) && !cancel.load(Ordering::Relaxed) {
@@ -594,7 +630,7 @@ pub fn npcap_available() -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn sweep(
     _adapter: &Adapter,
-    _targets: &[u32],
+    _targets: &Targets,
     _pps: u32,
     _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _on_reply: impl Fn(Ipv4Addr, [u8; 6]) + Send + 'static,
@@ -618,20 +654,53 @@ mod tests {
         assert!(parse_range("10.0.0.9-10.0.0.1").is_err());
         let defaults: Vec<String> = DEFAULT_RANGES.iter().map(|s| s.to_string()).collect();
         assert_eq!(parse_ranges(&defaults).unwrap().len(), 4);
-        assert!(parse_ranges(&["10.0.0.0/8".into()]).is_err());
+        assert_eq!(parse_ranges(&defaults).unwrap().iter().map(Range::len).sum::<u64>(), 17_956_864);
+        assert!(parse_ranges(&["10.0.0.0/8, 11.0.0.0/8".into()]).is_ok());
+        assert!(parse_ranges(&["10.0.0.0/8, 11.0.0.0/8, 12.0.0.0/16".into()]).is_err());
         assert_eq!(parse_ranges(&["10.0.0.1, 10.0.0.2\n10.0.0.3".into()]).unwrap().len(), 3);
     }
 
     #[test]
     fn common_addresses_first() {
-        let t = ordered_targets(&[parse_range("10.0.0.0/23").unwrap()]);
+        let t: Vec<u32> = Targets::new(&[parse_range("10.0.0.0/23").unwrap()]).iter().collect();
         assert_eq!(t.len(), 512);
         assert_eq!(Ipv4Addr::from(t[0]), Ipv4Addr::new(10, 0, 0, 1));
         assert_eq!(Ipv4Addr::from(t[1]), Ipv4Addr::new(10, 0, 1, 1));
         assert_eq!(Ipv4Addr::from(t[2]), Ipv4Addr::new(10, 0, 0, 254));
         assert_eq!(Ipv4Addr::from(*t.last().unwrap()), Ipv4Addr::new(10, 0, 1, 255));
         // doublons fusionnés
-        assert_eq!(ordered_targets(&[parse_range("10.0.0.0/24").unwrap(), parse_range("10.0.0.5").unwrap()]).len(), 256);
+        let merged = Targets::new(&[parse_range("10.0.0.0/24").unwrap(), parse_range("10.0.0.5").unwrap()]);
+        assert_eq!(merged.len(), 256);
+        assert_eq!(merged.iter().count(), 256);
+    }
+
+    #[test]
+    fn whole_private_space_is_covered() {
+        let defaults: Vec<String> = DEFAULT_RANGES.iter().map(|s| s.to_string()).collect();
+        let t = Targets::new(&parse_ranges(&defaults).unwrap());
+        assert_eq!(t.len(), 17_956_864);
+        // Petites plages d'abord : le .1 de 169.254.0.0/16, puis celui de 192.168.0.0/16.
+        let first: Vec<Ipv4Addr> = t.iter().take(65_537).map(Ipv4Addr::from).collect();
+        assert_eq!(first[0], Ipv4Addr::new(169, 254, 0, 1));
+        assert_eq!(first[256], Ipv4Addr::new(192, 168, 0, 1));
+        // Tout est parcouru, un 10.x.x.x pris au hasard compris.
+        let probe = u32::from(Ipv4Addr::new(10, 123, 45, 67));
+        let (mut n, mut found) = (0u64, false);
+        for ip in t.iter() {
+            n += 1;
+            found |= ip == probe;
+        }
+        assert_eq!(n, 17_956_864);
+        assert!(found);
+        // Plages qui se chevauchent : chaque adresse une seule fois.
+        let overlap = Targets::new(&[parse_range("10.0.0.0/22").unwrap(), parse_range("10.0.1.0-10.0.5.9").unwrap()]);
+        let all: Vec<u32> = overlap.iter().collect();
+        let unique: std::collections::HashSet<u32> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len());
+        assert_eq!(overlap.len(), 1024 + 256 + 10);
+        assert_eq!(all.len() as u64, overlap.len());
+        // Plage en bord d'espace : pas de débordement.
+        assert_eq!(Targets::new(&[parse_range("255.255.255.0/24").unwrap()]).iter().count(), 256);
     }
 
     #[test]

@@ -54,6 +54,17 @@ function later(ms: number, fn: () => void) {
 
 export const demo = {
   interfaces,
+  /** ?update dans l'URL simule une version plus récente (captures, travail sur l'interface). */
+  async update() {
+    const q = new URLSearchParams(location.search);
+    return q.has("update") ? { version: "0.3.1", current: __APP_VERSION__, notes: null, portable: q.get("update") === "portable" } : null;
+  },
+  async install(onProgress: (pct: number | null) => void) {
+    for (let pct = 0; pct <= 100; pct += 10) {
+      onProgress(pct);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  },
   subscribe(h: Handlers) {
     handlers = h;
     return () => {

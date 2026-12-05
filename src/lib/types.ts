@@ -53,9 +53,16 @@ export type Settings = {
   /** Paquets ARP par seconde. */
   deepPps: number;
   theme: Theme;
+  /** Vérifier les mises à jour sur GitHub au lancement. */
+  autoUpdate: boolean;
 };
 
-export const DEFAULT_RANGES = "192.168.0.0/16, 169.254.0.0/16, 10.0.0.0/16, 172.16.0.0/16";
+/** Tout l'espace privé et le lien local : 17 956 864 adresses. */
+export const DEFAULT_RANGES = "192.168.0.0/16, 169.254.0.0/16, 172.16.0.0/12, 10.0.0.0/8";
+/** Défaut des versions 0.2 : un /16 de chaque plage. Encore proposé, en plus rapide. */
+export const COMMON_RANGES = "192.168.0.0/16, 169.254.0.0/16, 10.0.0.0/16, 172.16.0.0/16";
+/** Même plafond que Sonar côté Rust : deux /8. */
+export const MAX_DEEP_ADDRESSES = 2 ** 25;
 
 export const DEFAULT_SETTINGS: Settings = {
   interfaceIp: "",
@@ -64,6 +71,7 @@ export const DEFAULT_SETTINGS: Settings = {
   deepRanges: DEFAULT_RANGES,
   deepPps: 3000,
   theme: "system",
+  autoUpdate: true,
 };
 
 export function deviceKey(d: Device): string {
@@ -87,22 +95,38 @@ export function countRanges(input: string): number | null {
     if (!m || m.slice(1).some((o) => Number(o) > 255)) return null;
     return ipToNumber(s);
   };
-  let total = 0;
+  const spans: Array<[number, number]> = [];
   for (const p of parts) {
     if (p.includes("/")) {
       const [a, len] = p.split("/");
       const n = Number(len);
-      if (ip(a) == null || !Number.isInteger(n) || n < 8 || n > 32) return null;
-      total += 2 ** (32 - n);
+      const base = ip(a);
+      if (base == null || !Number.isInteger(n) || n < 8 || n > 32) return null;
+      const size = 2 ** (32 - n);
+      const first = Math.floor(base / size) * size;
+      spans.push([first, first + size - 1]);
     } else if (p.includes("-")) {
       const [a, b] = p.split("-").map(ip);
       if (a == null || b == null || b < a) return null;
-      total += b - a + 1;
-    } else if (ip(p) != null) {
-      total += 1;
-    } else return null;
+      spans.push([a, b]);
+    } else {
+      const one = ip(p);
+      if (one == null) return null;
+      spans.push([one, one]);
+    }
   }
-  return total;
+  // Plages qui se chevauchent : chaque adresse n'est interrogée qu'une fois.
+  spans.sort((x, y) => x[0] - y[0]);
+  let total = 0;
+  let [lo, hi] = spans[0];
+  for (const [a, b] of spans.slice(1)) {
+    if (a <= hi + 1) hi = Math.max(hi, b);
+    else {
+      total += hi - lo + 1;
+      [lo, hi] = [a, b];
+    }
+  }
+  return total + hi - lo + 1;
 }
 
 export function ipToNumber(ip: string): number {

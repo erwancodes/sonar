@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Vos Digi et vos Moxa en deux secondes, même ceux d'une autre plage IP.</strong><br>
-  Petit utilitaire Windows, natif, sans installation obligatoire et sans connexion Internet.
+  Petit utilitaire Windows, natif, sans installation obligatoire, qui se met à jour en un clic.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Sur un site industriel, un Digi Connect ME, un PortServer ou un Moxa NPort dort 
 Sonar fait une chose : retrouver ces appareils sans connaître leur adresse.
 
 1. Il envoie la requête **ADDP** (Digi) et la requête de recherche **Moxa** (UDP 4800) sur chaque carte réseau, en multicast et en broadcast, et liste ce qui répond.
-2. Si un appareil ne répond pas à ces protocoles, la **recherche hors plage** envoie une requête ARP brute à chaque adresse de plages entières (`192.168.0.0/16`, `10.0.0.0/16`, etc.). Tout appareil branché sur le même réseau physique répond à l'ARP, **quelle que soit son IP** : Sonar le reconnaît à sa MAC.
+2. Si un appareil ne répond pas à ces protocoles, la **recherche hors plage** envoie une requête ARP brute à chaque adresse de tout l'espace privé (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) et du lien local (`169.254.0.0/16`). Tout appareil branché sur le même réseau physique répond à l'ARP, **quelle que soit son IP** : Sonar le reconnaît à sa MAC.
 
 Un appareil trouvé hors de votre plage est marqué « Hors plage », et Sonar vous donne la commande qui ajoute à votre carte une IP dans sa plage pour pouvoir l'ouvrir.
 
@@ -36,12 +36,13 @@ Un appareil trouvé hors de votre plage est marqué « Hors plage », et Sonar v
 |---|---|
 | **Découverte Digi (ADDP)** | Multicast vers `224.0.5.128:2362` sur toutes les interfaces actives, réponses en direct, dédoublonnage par MAC. IP, MAC, modèle, firmware, masque, passerelle, DNS, DHCP et nom d'hôte. Écoute de 2 s, réglable. |
 | **Découverte Moxa** | Requête de recherche de l'utilitaire NPort sur UDP 4800, en broadcast, en même temps que l'ADDP. Lecture seule : aucune commande de configuration n'est envoyée. |
-| **Recherche hors plage** | Balayage ARP de plages entières via Npcap, 3 000 requêtes par seconde par défaut (un /16 en 22 s), jusqu'à 10 000. Trouve les Digi et les Moxa par leur MAC (`00:40:9D`, `00:90:E8`, `50:0B:88`), même configurés dans une autre plage. Préréglages : plages privées, IP d'usine Moxa (`192.168.127.254`), lien local. |
+| **Recherche hors plage** | Balayage ARP via Npcap de toutes les IP privées par défaut, `10.x.x.x` compris (18 millions d'adresses). Les fins d'adresse que l'on donne à la main (`.1`, `.254`, `.100`, `.10`…) passent en premier dans chaque /24 : un appareil configuré à la main sort en général dans les premières minutes. 3 000 requêtes par seconde par défaut (tout le privé en 1 h 40), jusqu'à 20 000 en câble (15 min). Trouve les Digi et les Moxa par leur MAC (`00:40:9D`, `00:90:E8`, `50:0B:88`). Préréglages : tout le privé, plages courantes (un /16 de chaque, 90 s), IP d'usine Moxa (`192.168.127.254`), lien local. |
 | **Scan de sous-réseau** | Les 254 adresses d'un /24 testées en parallèle : ping ICMP, ports TCP 80, 443, 22 et 23, puis la table ARP de Windows pour les MAC. Les MAC Digi et Moxa sont signalées. Barre de progression, annulation à tout moment. |
 | **Actions** | Ouvrir l'interface web de l'appareil (`http://ip`), copier l'IP ou la MAC, panneau de détail complet. Pour un appareil hors plage : la commande `netsh` qui ajoute une IP dans sa plage, et celle qui l'enlève. |
 | **Export CSV** | Séparateur `;` et BOM UTF-8, s'ouvre tel quel dans Excel en français. |
 | **Réglages** | Interface réseau, délais, thème clair, sombre ou système. |
-| **Hors ligne** | Aucune télémétrie, aucun compte, aucune requête vers Internet. Les polices sont embarquées. |
+| **Mise à jour** | Au lancement, Sonar lit le numéro de la dernière version sur GitHub. Si une version plus récente existe, un clic la télécharge, vérifie sa signature et l'installe sans rien désinstaller : Sonar se ferme et se relance tout seul, réglages gardés. Vérification désactivable dans les paramètres. L'exe portable renvoie vers la page de téléchargement. |
+| **Hors ligne** | Aucune télémétrie, aucun compte. La seule requête vers Internet est la lecture du numéro de version (désactivable). Les polices sont embarquées. |
 
 <table>
   <tr>
@@ -74,6 +75,8 @@ Téléchargez la dernière version dans les [Releases](https://github.com/erwanc
 
 - **`Sonar_x.y.z_x64-setup.exe`** : installeur, sans droits administrateur (installation dans le profil utilisateur).
 - **`Sonar-portable.exe`** : un seul fichier, à lancer depuis une clé USB.
+
+Avec l'installeur, les versions suivantes s'installent depuis Sonar en un clic (à partir de la 0.3.0 : une 0.2.x doit être remplacée une fois à la main).
 
 Windows 10 ou 11, 64 bits. WebView2 est déjà présent sur ces systèmes ; l'installeur le récupère s'il manque.
 

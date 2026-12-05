@@ -6,6 +6,7 @@ pub mod interfaces;
 pub mod model;
 pub mod moxa;
 pub mod scanner;
+pub mod update;
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,7 +107,7 @@ async fn deep_scan(
     if let Some(prev) = state.cancel.lock().unwrap().replace(cancel.clone()) {
         prev.store(true, Ordering::Relaxed);
     }
-    let targets = Arc::new(arpsweep::ordered_targets(&parsed));
+    let targets = Arc::new(arpsweep::Targets::new(&parsed));
     let pps = pps.unwrap_or(3000);
     let started = Instant::now();
     let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -121,7 +122,7 @@ async fn deep_scan(
             let (a_dev, a_prog) = (app.clone(), app.clone());
             let name = adapter.name.clone();
             let home = adapter.clone();
-            let total = targets.len() as u32 * n_adapters;
+            let total = (targets.len() * n_adapters as u64).min(u32::MAX as u64) as u32;
             arpsweep::sweep(
                 &adapter,
                 &targets,
@@ -231,6 +232,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             list_interfaces,
@@ -239,7 +241,9 @@ pub fn run() {
             deep_scan,
             npcap_status,
             cancel_scan,
-            export_csv
+            export_csv,
+            update::check_update,
+            update::install_update
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de Sonar");
