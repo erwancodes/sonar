@@ -43,11 +43,12 @@ export async function scanSubnet(prefix: string, timeoutMs: number): Promise<voi
   return (await core()).invoke("scan_subnet", { prefix, timeoutMs });
 }
 
-/** Balayage ARP hors plage (Npcap). Plages vides = plages privées courantes. */
-export async function deepScan(ranges: string, pps: number, interfaceIp: string): Promise<void> {
-  if (!isTauri) return demo.deep();
+/** Balayage ARP hors plage (Npcap). Plages vides = plages privées courantes.
+ *  Avec targetMac, le balayage s'arrête dès que cet appareil répond. */
+export async function deepScan(ranges: string, pps: number, interfaceIp: string, targetMac: string | null = null): Promise<void> {
+  if (!isTauri) return demo.deep(targetMac);
   const list = ranges.split(/[,;\s]+/).filter(Boolean);
-  return (await core()).invoke("deep_scan", { ranges: list, pps, interfaceIp: interfaceIp || null });
+  return (await core()).invoke("deep_scan", { ranges: list, pps, interfaceIp: interfaceIp || null, targetMac });
 }
 
 /** null si Npcap est installé, sinon le message à afficher. */

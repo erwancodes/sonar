@@ -13,6 +13,7 @@ import {
   DEFAULT_SETTINGS,
   deviceKey,
   homeInterface,
+  normalizeMac,
   storeOf,
   vendorOf,
   VENDOR_LABEL,
@@ -134,6 +135,9 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [prefix, setPrefix] = useState("");
+  // Hors plage : MAC à trouver (saisie) et celle du balayage en cours.
+  const [targetMac, setTargetMac] = useState("");
+  const [hunting, setHunting] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"settings" | "about" | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -181,6 +185,8 @@ export default function App() {
         onDone: (r) => {
           setDone((prev) => ({ ...prev, [storeOf(r.source)]: r }));
           setRunning(null);
+          // MAC recherchée trouvée : on ouvre directement sa fiche.
+          if (r.found) setSelected(r.found);
         },
       })
       .then((u) => (alive ? (off = u) : u()));
@@ -256,14 +262,16 @@ export default function App() {
     setDone((p) => ({ ...p, arp: undefined }));
     setProgress({ done: 0, total: countRanges(settings.deepRanges) ?? 0 });
     setRunning("arp");
+    const mac = normalizeMac(targetMac);
+    setHunting(mac);
     try {
-      await api.deepScan(settings.deepRanges, settings.deepPps, settings.interfaceIp);
+      await api.deepScan(settings.deepRanges, settings.deepPps, settings.interfaceIp, mac);
     } catch (e) {
       setError(String(e));
       setRunning(null);
       setProgress(null);
     }
-  }, [running, settings]);
+  }, [running, settings, targetMac]);
 
   // Captures du README, en mode démo seulement : ?shot=digi | scan | deep | panel[&ip=...], &theme=light | dark
   const shot = useRef(api.isTauri ? null : new URLSearchParams(location.search).get("shot"));
@@ -336,7 +344,9 @@ export default function App() {
           : "Aucune découverte lancée. Les requêtes Digi et Moxa partent sur toutes les interfaces actives."
       : tab === "deep"
         ? isRunning
-          ? `${(progress?.done ?? 0).toLocaleString("fr-FR")} adresses sur ${(progress?.total ?? 0).toLocaleString("fr-FR")} interrogées en ARP…`
+          ? `${(progress?.done ?? 0).toLocaleString("fr-FR")} adresses sur ${(progress?.total ?? 0).toLocaleString("fr-FR")} interrogées en ARP…${hunting ? ` Arrêt dès que ${hunting} répond.` : ""}`
+          : lastDone?.found
+            ? `${lastDone.found} a répondu depuis ${list.find((d) => d.mac === lastDone.found)?.ip ?? "?"} : balayage arrêté après ${secs(lastDone.elapsedMs)}.`
           : lastDone
             ? `${plural(list.length, "appareil a répondu", "appareils ont répondu")}, dont ${outside} hors plage, en ${secs(lastDone.elapsedMs)}.`
             : "Une requête ARP vers chaque adresse des plages choisies, quelle que soit l'IP de ce PC."
@@ -465,6 +475,8 @@ export default function App() {
                 setRanges={(r) => setSettings((s) => ({ ...s, deepRanges: r }))}
                 total={deepTotal}
                 pps={settings.deepPps}
+                mac={targetMac}
+                setMac={setTargetMac}
                 npcap={npcap}
                 running={running === "arp"}
                 progress={progress}
@@ -702,6 +714,8 @@ type DeepFormProps = {
   setRanges: (r: string) => void;
   total: number | null;
   pps: number;
+  mac: string;
+  setMac: (m: string) => void;
   npcap: string | null;
   running: boolean;
   progress: ScanProgress | null;
@@ -715,7 +729,7 @@ const PRESETS: Array<[string, string]> = [
   ["Lien local", "169.254.0.0/16"],
 ];
 
-function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onRun }: DeepFormProps) {
+function DeepForm({ ranges, setRanges, total, pps, mac, setMac, npcap, running, progress, onRun }: DeepFormProps) {
   if (npcap) {
     return (
       <div className="scan-form">
@@ -727,7 +741,9 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
       </div>
     );
   }
-  const valid = total != null && total <= MAX_DEEP_ADDRESSES;
+  const rangesValid = total != null && total <= MAX_DEEP_ADDRESSES;
+  const macValid = !mac.trim() || normalizeMac(mac) != null;
+  const valid = rangesValid && macValid;
   return (
     <form
       className="scan-form"
@@ -739,7 +755,7 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
       <div className="scan-form__row">
         <label className="prefix prefix--wide">
           <span className="sr-only">Plages à interroger</span>
-          <input value={ranges} onChange={(e) => setRanges(e.target.value)} spellCheck={false} aria-invalid={!valid} disabled={running} />
+          <input value={ranges} onChange={(e) => setRanges(e.target.value)} spellCheck={false} aria-invalid={!rangesValid} disabled={running} />
         </label>
         <RunButton
           type="submit"
@@ -750,7 +766,21 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
           progress={running && progress && progress.total ? progress.done / progress.total : null}
         />
       </div>
-      {!valid ? (
+      <label className="prefix prefix--wide prefix--mac">
+        <span className="sr-only">MAC recherchée, facultatif : le balayage s'arrête dès qu'elle répond</span>
+        <input
+          value={mac}
+          onChange={(e) => setMac(e.target.value)}
+          placeholder="MAC recherchée (facultatif) : arrêt dès qu'elle répond"
+          spellCheck={false}
+          autoComplete="off"
+          aria-invalid={!macValid}
+          disabled={running}
+        />
+      </label>
+      {!macValid ? (
+        <p className="scan-form__hint">Une MAC sur 12 caractères hexadécimaux, par exemple 00:40:9D:12:34:56 ou 00-40-9d-12-34-56.</p>
+      ) : !rangesValid ? (
         <p className="scan-form__hint">Des plages séparées par des virgules : 10.0.0.0/16, 192.168.127.0/24 ou 10.1.1.1-10.1.1.50. 33 millions d'adresses au plus (deux /8).</p>
       ) : (
         <div className="chips" aria-label="Plages prêtes à l'emploi">
@@ -760,7 +790,7 @@ function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onR
             </button>
           ))}
           <span className="chips__note num">
-            {total.toLocaleString("fr-FR")} adresses, environ {duration(total, pps)}
+            {total!.toLocaleString("fr-FR")} adresses, {mac.trim() ? "au plus" : "environ"} {duration(total!, pps)}
           </span>
         </div>
       )}

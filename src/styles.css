@@ -589,6 +589,19 @@ ul {
   font-size: 15px;
 }
 
+.prefix--mac {
+  flex: none;
+}
+
+.prefix--mac input {
+  height: 38px;
+  font-size: 14.5px;
+}
+
+.prefix--mac input::placeholder {
+  color: rgb(255 255 255 / 0.62);
+}
+
 .chips__note {
   align-self: center;
   margin-left: 6px;

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, State};
 
-use model::{format_mac, is_digi_mac, vendor_of_mac, Device, ScanDone, ScanProgress, Source};
+use model::{format_mac, is_digi_mac, parse_mac, vendor_of_mac, Device, ScanDone, ScanProgress, Source};
 
 #[derive(Default)]
 struct AppState {
@@ -61,6 +61,7 @@ async fn discover_digi(app: AppHandle, timeout_ms: Option<u64>, interface_ip: Op
             count: count.load(Ordering::Relaxed),
             elapsed_ms: started.elapsed().as_millis() as u64,
             errors,
+            found: None,
         },
     );
     Ok(())
@@ -74,6 +75,7 @@ fn npcap_status() -> Result<(), String> {
 
 /// Recherche hors plage : balayage ARP via Npcap des plages données (ou des plages
 /// privées courantes). Émet `device-found`, `scan-progress`, puis `scan-done`.
+/// Avec `target_mac`, le balayage s'arrête dès que cet appareil répond.
 #[tauri::command]
 async fn deep_scan(
     app: AppHandle,
@@ -81,7 +83,12 @@ async fn deep_scan(
     ranges: Option<Vec<String>>,
     pps: Option<u32>,
     interface_ip: Option<String>,
+    target_mac: Option<String>,
 ) -> Result<(), String> {
+    let target = match target_mac.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(parse_mac(s).ok_or_else(|| format!("Adresse MAC invalide : {s}"))?),
+        None => None,
+    };
     let list = ranges
         .filter(|r| r.iter().any(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| arpsweep::DEFAULT_RANGES.iter().map(|s| s.to_string()).collect());
@@ -112,12 +119,14 @@ async fn deep_scan(
     let started = Instant::now();
     let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let n_adapters = chosen.len() as u32;
+    let found = Arc::new(AtomicBool::new(false));
     let progress: Arc<Vec<std::sync::atomic::AtomicU32>> =
         Arc::new((0..chosen.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect());
 
     let mut jobs = Vec::new();
     for (idx, adapter) in chosen.into_iter().enumerate() {
         let (app, cancel, targets, count, progress) = (app.clone(), cancel.clone(), targets.clone(), count.clone(), progress.clone());
+        let (stop, found) = (cancel.clone(), found.clone());
         jobs.push(tokio::task::spawn_blocking(move || {
             let (a_dev, a_prog) = (app.clone(), app.clone());
             let name = adapter.name.clone();
@@ -129,6 +138,10 @@ async fn deep_scan(
                 pps,
                 cancel,
                 move |ip, mac| {
+                    if target == Some(mac) {
+                        found.store(true, Ordering::Relaxed);
+                        stop.store(true, Ordering::Relaxed);
+                    }
                     let mac = format_mac(&mac);
                     count.fetch_add(1, Ordering::Relaxed);
                     let d = Device {
@@ -160,7 +173,8 @@ async fn deep_scan(
             Err(e) => Some(format!("balayage interrompu : {e}")),
         })
         .collect();
-    if cancel.load(Ordering::Relaxed) {
+    let found = found.load(Ordering::Relaxed);
+    if cancel.load(Ordering::Relaxed) && !found {
         errors.push("Recherche annulée.".into());
     }
     let _ = app.emit(
@@ -170,6 +184,7 @@ async fn deep_scan(
             count: count.load(Ordering::Relaxed),
             elapsed_ms: started.elapsed().as_millis() as u64,
             errors,
+            found: found.then(|| format_mac(&target.unwrap_or_default())),
         },
     );
     Ok(())
@@ -210,6 +225,7 @@ async fn scan_subnet(
             count,
             elapsed_ms: started.elapsed().as_millis() as u64,
             errors: if cancel.load(Ordering::Relaxed) { vec!["Scan annulé.".into()] } else { vec![] },
+            found: None,
         },
     );
     Ok(())

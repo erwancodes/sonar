@@ -103,20 +103,24 @@ export const demo = {
       handlers?.onDone({ source: "scan", count: hosts.length, elapsedMs: Math.round(performance.now() - started), errors: [] }),
     );
   },
-  async deep() {
+  async deep(targetMac: string | null = null) {
     current = "arp";
     const started = performance.now();
     const total = 4 * 65536;
     const steps = 80;
-    for (let i = 1; i <= steps; i++) later(i * 50, () => handlers?.onProgress({ done: Math.round((total * i) / steps), total }));
-    swept.forEach(([ip, mac, t]) => {
+    // Avec une MAC recherchée, tout s'arrête à sa réponse.
+    const hit = targetMac ? swept.find(([, mac]) => mac === targetMac) : undefined;
+    const end = hit ? hit[2] : steps * 50 + 200;
+    const replies = swept.filter(([, , t]) => t <= end);
+    for (let i = 1; i <= steps && i * 50 < end; i++) later(i * 50, () => handlers?.onProgress({ done: Math.round((total * i) / steps), total }));
+    replies.forEach(([ip, mac, t]) => {
       const vendor = mac.startsWith("00:40:9D") ? "digi" : mac.startsWith("00:90:E8") ? "moxa" : "other";
       later(t, () =>
         handlers?.onDevice({ ip, mac, isDigi: vendor === "digi", vendor, via: "Ethernet", offSubnet: !ip.startsWith("192.168.1."), source: "arp" }),
       );
     });
-    later(steps * 50 + 200, () =>
-      handlers?.onDone({ source: "arp", count: swept.length, elapsedMs: Math.round(performance.now() - started), errors: [] }),
+    later(end + 20, () =>
+      handlers?.onDone({ source: "arp", count: replies.length, elapsedMs: Math.round(performance.now() - started), errors: [], found: hit?.[1] }),
     );
   },
   async cancel() {

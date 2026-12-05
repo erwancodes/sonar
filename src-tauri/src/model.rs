@@ -72,6 +72,9 @@ pub struct ScanDone {
     pub elapsed_ms: u64,
     /// Interfaces sur lesquelles l'envoi a échoué (pare-feu, interface down...).
     pub errors: Vec<String>,
+    /// Recherche hors plage : MAC recherchée qui a répondu (le balayage s'est arrêté là).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
 }
 
 /// Préfixe OUI attribué à Digi International.
@@ -109,9 +112,35 @@ pub fn format_mac(bytes: &[u8]) -> String {
         .join(":")
 }
 
+/// Lit une adresse MAC saisie à la main : 00:40:9D:12:34:56, 00-40-9d-12-34-56,
+/// 0040.9d12.3456 ou 00409D123456.
+pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
+    let hex: String = s.chars().filter(|c| !matches!(c, ':' | '-' | '.' | ' ')).collect();
+    if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_typed_mac() {
+        let want = Some([0x00, 0x40, 0x9D, 0x12, 0x34, 0x56]);
+        assert_eq!(parse_mac("00:40:9D:12:34:56"), want);
+        assert_eq!(parse_mac("00-40-9d-12-34-56"), want);
+        assert_eq!(parse_mac("0040.9d12.3456"), want);
+        assert_eq!(parse_mac(" 00409D123456 "), want);
+        assert_eq!(parse_mac("00:40:9D:12:34"), None);
+        assert_eq!(parse_mac("00:40:9D:12:34:5G"), None);
+        assert_eq!(parse_mac("é0:40:9D:12:34:56"), None);
+    }
 
     #[test]
     fn digi_oui() {

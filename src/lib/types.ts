@@ -40,6 +40,8 @@ export type ScanDone = {
   count: number;
   elapsedMs: number;
   errors: string[];
+  /** Hors plage : MAC recherchée qui a répondu, le balayage s'est arrêté là. */
+  found?: string;
 };
 
 export type Theme = "system" | "light" | "dark";
@@ -73,6 +75,12 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   autoUpdate: true,
 };
+
+/** MAC saisie à la main, au format de Sonar (00:40:9D:12:34:56), ou null si invalide. */
+export function normalizeMac(s: string): string | null {
+  const hex = s.replace(/[\s:.-]/g, "").toUpperCase();
+  return /^[0-9A-F]{12}$/.test(hex) ? hex.match(/../g)!.join(":") : null;
+}
 
 export function deviceKey(d: Device): string {
   return d.source !== "scan" && d.mac ? d.mac : `ip:${d.ip}`;
