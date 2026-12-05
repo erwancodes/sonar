@@ -20,7 +20,7 @@ async fn main() {
         return;
     }
     let list = if args.is_empty() { arpsweep::DEFAULT_RANGES.iter().map(|s| s.to_string()).collect() } else { args };
-    let targets = arpsweep::ordered_targets(&arpsweep::parse_ranges(&list).unwrap());
+    let targets = arpsweep::Targets::new(&arpsweep::parse_ranges(&list).unwrap());
     for a in arpsweep::adapters().into_iter().filter(|a| a.has_gateway) {
         println!("carte {} {:?} {} adresses", a.name, a.ipv4, targets.len());
         let t0 = Instant::now();
