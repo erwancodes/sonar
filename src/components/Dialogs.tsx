@@ -59,7 +59,7 @@ export function SettingsDialog({ settings, interfaces, onChange, onClose }: Sett
               </option>
             ))}
           </select>
-          <span className="field__hint">La découverte part sur cette interface, et le scan reprend son sous-réseau.</span>
+          <span className="field__hint">La découverte et la recherche hors plage partent sur cette interface, et le scan reprend son sous-réseau.</span>
         </label>
 
         <label className="field">
@@ -72,6 +72,12 @@ export function SettingsDialog({ settings, interfaces, onChange, onClose }: Sett
           <span className="field__label">Délai par hôte pendant le scan : {settings.scanTimeoutMs} ms</span>
           <input type="range" min={200} max={3000} step={100} value={settings.scanTimeoutMs} onChange={(e) => set("scanTimeoutMs", Number(e.target.value))} />
           <span className="field__hint">Ping, ports TCP et ARP partent en même temps pour les 254 adresses.</span>
+        </label>
+
+        <label className="field">
+          <span className="field__label">Débit de la recherche hors plage : {settings.deepPps.toLocaleString("fr-FR")} requêtes ARP par seconde</span>
+          <input type="range" min={500} max={10000} step={500} value={settings.deepPps} onChange={(e) => set("deepPps", Number(e.target.value))} />
+          <span className="field__hint">3 000 couvre un /16 en 22 secondes. Baissez si le réseau est fragile ou partagé avec des automates.</span>
         </label>
 
         <fieldset className="field">
@@ -94,7 +100,8 @@ export function AboutDialog({ onClose, version }: { onClose: () => void; version
     <Modal title="À propos de Sonar" onClose={onClose}>
       <div className="about">
         <p className="about__lead">
-          Sonar trouve les appareils Digi d'un réseau local en deux secondes, et scanne un sous-réseau en moins de cinq.
+          Sonar trouve les appareils Digi et Moxa d'un réseau local, même quand leur IP n'est pas dans votre plage, et scanne un sous-réseau en moins de cinq
+          secondes.
         </p>
         <p>
           <strong>Usage autorisé uniquement.</strong> N'utilisez Sonar que sur des réseaux que vous administrez ou pour lesquels vous avez une
@@ -102,8 +109,8 @@ export function AboutDialog({ onClose, version }: { onClose: () => void; version
         </p>
         <p>Aucune donnée ne quitte votre réseau local : pas de compte, pas de télémétrie, pas de suivi.</p>
         <p className="about__fine">
-          Version {version}. Logiciel libre sous licence MIT. Digi est une marque de Digi International Inc. Sonar est un projet indépendant, ni affilié
-          ni approuvé par Digi International.
+          Version {version}. Logiciel libre sous licence MIT. Digi est une marque de Digi International Inc., Moxa une marque de Moxa Inc. Sonar est un projet
+          indépendant, ni affilié ni approuvé par ces sociétés.
         </p>
         <button type="button" className="btn btn--quiet" onClick={() => openUrl("https://github.com/erwancodes/sonar")}>
           Code source sur GitHub

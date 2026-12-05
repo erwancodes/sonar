@@ -1,8 +1,10 @@
 pub mod addp;
 pub mod arp;
+pub mod arpsweep;
 pub mod export;
 pub mod interfaces;
 pub mod model;
+pub mod moxa;
 pub mod scanner;
 
 use std::net::Ipv4Addr;
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, State};
 
-use model::{Device, ScanDone, ScanProgress, Source};
+use model::{format_mac, is_digi_mac, vendor_of_mac, Device, ScanDone, ScanProgress, Source};
 
 #[derive(Default)]
 struct AppState {
@@ -25,7 +27,8 @@ fn list_interfaces() -> Vec<interfaces::Interface> {
     interfaces::list()
 }
 
-/// Découverte ADDP. Émet `device-found` pour chaque appareil, puis `scan-done`.
+/// Découverte par broadcast : ADDP (Digi) et recherche Moxa (UDP 4800) en parallèle.
+/// Émet `device-found` pour chaque appareil, puis `scan-done`.
 #[tauri::command]
 async fn discover_digi(app: AppHandle, timeout_ms: Option<u64>, interface_ip: Option<String>) -> Result<(), String> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(2000).clamp(300, 30_000));
@@ -35,16 +38,134 @@ async fn discover_digi(app: AppHandle, timeout_ms: Option<u64>, interface_ip: Op
     }
     let started = Instant::now();
     let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let (a2, c2) = (app.clone(), count.clone());
-    let errors = addp::discover(targets, timeout, move |d| {
-        c2.fetch_add(1, Ordering::Relaxed);
-        let _ = a2.emit("device-found", d);
-    })
-    .await;
+    let emitter = |app: &AppHandle, count: &Arc<std::sync::atomic::AtomicU32>| {
+        let (a, c) = (app.clone(), count.clone());
+        move |d: Device| {
+            c.fetch_add(1, Ordering::Relaxed);
+            let _ = a.emit("device-found", d);
+        }
+    };
+    let (mut errors, moxa_errors) = tokio::join!(
+        addp::discover(targets.clone(), timeout, emitter(&app, &count)),
+        moxa::discover(targets, timeout, emitter(&app, &count)),
+    );
+    // Le port Moxa n'est qu'un complément : on ne signale son échec que si l'ADDP a marché.
+    if errors.is_empty() {
+        errors.extend(moxa_errors);
+    }
     let _ = app.emit(
         "scan-done",
         ScanDone {
             source: Source::Addp,
+            count: count.load(Ordering::Relaxed),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            errors,
+        },
+    );
+    Ok(())
+}
+
+/// Npcap est-il installé ? Retourne le message d'aide sinon.
+#[tauri::command]
+fn npcap_status() -> Result<(), String> {
+    arpsweep::npcap_available()
+}
+
+/// Recherche hors plage : balayage ARP via Npcap des plages données (ou des plages
+/// privées courantes). Émet `device-found`, `scan-progress`, puis `scan-done`.
+#[tauri::command]
+async fn deep_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ranges: Option<Vec<String>>,
+    pps: Option<u32>,
+    interface_ip: Option<String>,
+) -> Result<(), String> {
+    let list = ranges
+        .filter(|r| r.iter().any(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| arpsweep::DEFAULT_RANGES.iter().map(|s| s.to_string()).collect());
+    let parsed = arpsweep::parse_ranges(&list)?;
+    arpsweep::npcap_available()?;
+
+    let all = arpsweep::adapters();
+    let only: Option<Ipv4Addr> = interface_ip.as_deref().and_then(|s| s.parse().ok());
+    let mut chosen: Vec<_> = match only {
+        Some(ip) => all.iter().filter(|a| a.ipv4.iter().any(|x| x.0 == ip)).cloned().collect(),
+        // Par défaut, les cartes physiques reliées à un réseau (avec passerelle) ;
+        // les cartes virtuelles (VMware, Hyper-V) n'ont en général pas de passerelle.
+        None => all.iter().filter(|a| a.has_gateway).cloned().collect(),
+    };
+    if chosen.is_empty() {
+        chosen = all.clone();
+    }
+    if chosen.is_empty() {
+        return Err("Aucune carte Ethernet ou Wi-Fi active pour le balayage.".into());
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(prev) = state.cancel.lock().unwrap().replace(cancel.clone()) {
+        prev.store(true, Ordering::Relaxed);
+    }
+    let targets = Arc::new(arpsweep::ordered_targets(&parsed));
+    let pps = pps.unwrap_or(3000);
+    let started = Instant::now();
+    let count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let n_adapters = chosen.len() as u32;
+    let progress: Arc<Vec<std::sync::atomic::AtomicU32>> =
+        Arc::new((0..chosen.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect());
+
+    let mut jobs = Vec::new();
+    for (idx, adapter) in chosen.into_iter().enumerate() {
+        let (app, cancel, targets, count, progress) = (app.clone(), cancel.clone(), targets.clone(), count.clone(), progress.clone());
+        jobs.push(tokio::task::spawn_blocking(move || {
+            let (a_dev, a_prog) = (app.clone(), app.clone());
+            let name = adapter.name.clone();
+            let home = adapter.clone();
+            let total = targets.len() as u32 * n_adapters;
+            arpsweep::sweep(
+                &adapter,
+                &targets,
+                pps,
+                cancel,
+                move |ip, mac| {
+                    let mac = format_mac(&mac);
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let d = Device {
+                        ip: ip.to_string(),
+                        is_digi: is_digi_mac(&mac),
+                        vendor: vendor_of_mac(Some(&mac)),
+                        mac: Some(mac),
+                        via: Some(name.clone()),
+                        source: Source::Arp,
+                        off_subnet: Some(!home.on_link(ip)),
+                        ..Default::default()
+                    };
+                    let _ = a_dev.emit("device-found", d);
+                },
+                move |done, _| {
+                    progress[idx].store(done, Ordering::Relaxed);
+                    let sum: u32 = progress.iter().map(|p| p.load(Ordering::Relaxed)).sum();
+                    let _ = a_prog.emit("scan-progress", ScanProgress { done: sum, total });
+                },
+            )
+        }));
+    }
+    let mut errors: Vec<String> = futures::future::join_all(jobs)
+        .await
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(e) => Some(format!("balayage interrompu : {e}")),
+        })
+        .collect();
+    if cancel.load(Ordering::Relaxed) {
+        errors.push("Recherche annulée.".into());
+    }
+    let _ = app.emit(
+        "scan-done",
+        ScanDone {
+            source: Source::Arp,
             count: count.load(Ordering::Relaxed),
             elapsed_ms: started.elapsed().as_millis() as u64,
             errors,
@@ -115,6 +236,8 @@ pub fn run() {
             list_interfaces,
             discover_digi,
             scan_subnet,
+            deep_scan,
+            npcap_status,
             cancel_scan,
             export_csv
         ])

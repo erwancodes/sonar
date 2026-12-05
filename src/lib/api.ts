@@ -43,6 +43,24 @@ export async function scanSubnet(prefix: string, timeoutMs: number): Promise<voi
   return (await core()).invoke("scan_subnet", { prefix, timeoutMs });
 }
 
+/** Balayage ARP hors plage (Npcap). Plages vides = plages privées courantes. */
+export async function deepScan(ranges: string, pps: number, interfaceIp: string): Promise<void> {
+  if (!isTauri) return demo.deep();
+  const list = ranges.split(/[,;\s]+/).filter(Boolean);
+  return (await core()).invoke("deep_scan", { ranges: list, pps, interfaceIp: interfaceIp || null });
+}
+
+/** null si Npcap est installé, sinon le message à afficher. */
+export async function npcapStatus(): Promise<string | null> {
+  if (!isTauri) return null;
+  try {
+    await (await core()).invoke("npcap_status");
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+
 export async function cancelScan(): Promise<void> {
   if (!isTauri) return demo.cancel();
   return (await core()).invoke("cancel_scan");

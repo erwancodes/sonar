@@ -522,6 +522,18 @@ ul {
   font-size: 14px;
 }
 
+.prefix--wide input {
+  padding-right: 14px;
+  font-size: 15px;
+}
+
+.chips__note {
+  align-self: center;
+  margin-left: 6px;
+  font-size: 13.5px;
+  color: rgb(255 255 255 / 0.85);
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -844,6 +856,21 @@ th[aria-sort="descending"] .sort {
   vertical-align: middle;
 }
 
+/* Moxa : anneau plein de la même teinte, pour ne pas ajouter de couleur */
+.dot--moxa {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.vendor {
+  font-weight: 500;
+  color: var(--accent-text);
+}
+
+.vendor--moxa {
+  color: var(--ink);
+}
+
 .digi-word {
   color: var(--accent-text);
   font-weight: 500;
@@ -964,10 +991,26 @@ th[aria-sort="descending"] .sort {
   gap: 12px;
 }
 
+.panel__head > div {
+  min-width: 0;
+}
+
+/* 192.168.127.254 tient sur une ligne. */
+.panel__ip.panel__ip--long {
+  font-size: 23px;
+}
+
+.panel__head .link-button {
+  flex: none;
+}
+
 .panel__ip {
   font-family: var(--font-display);
   font-weight: 300;
-  font-size: 32px;
+  font-size: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   letter-spacing: -0.022em;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
@@ -1034,6 +1077,41 @@ th[aria-sort="descending"] .sort {
 .panel__copy {
   display: flex;
   gap: var(--gap);
+}
+
+.panel__note p + p {
+  margin-top: 8px;
+}
+
+.panel__cmd {
+  display: block;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--accent-deep);
+  color: var(--accent-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+  user-select: all;
+}
+
+.panel__note .panel__copy {
+  flex-wrap: wrap;
+}
+
+.panel__note .panel__copy .btn {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+
+.panel__note .btn--quiet {
+  background: var(--on-accent-btn);
+  color: #333231;
+}
+
+.panel__note .btn--quiet:hover:not(:disabled) {
+  background: #ffffff;
 }
 
 .panel__copy .btn {

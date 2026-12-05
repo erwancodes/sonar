@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use crate::model::Device;
+use crate::model::{Device, Vendor};
 
-const HEADERS: [&str; 14] = [
-    "ip", "mac", "digi", "modele", "firmware", "masque", "passerelle", "dhcp", "nom_hote", "dns",
+const HEADERS: [&str; 15] = [
+    "ip", "mac", "digi", "fabricant", "modele", "firmware", "masque", "passerelle", "dhcp", "nom_hote", "dns",
     "ports_ouverts", "latence_ms", "interface", "source",
 ];
 
@@ -20,6 +20,12 @@ pub fn to_csv(devices: &[Device]) -> Result<Vec<u8>, String> {
             d.ip.clone(),
             opt(&d.mac),
             if d.is_digi { "oui" } else { "non" }.into(),
+            match d.vendor {
+                Vendor::Digi => "Digi",
+                Vendor::Moxa => "Moxa",
+                Vendor::Other => "",
+            }
+            .into(),
             opt(&d.model),
             opt(&d.firmware),
             opt(&d.netmask),
@@ -55,6 +61,7 @@ mod tests {
             ip: "192.168.1.50".into(),
             mac: Some("00:40:9D:31:52:A8".into()),
             is_digi: true,
+            vendor: Vendor::Digi,
             model: Some("Digi Connect ME; rev B".into()),
             dhcp: Some(false),
             open_ports: vec![80, 23],
@@ -65,7 +72,7 @@ mod tests {
         let mut lines = s.lines();
         assert!(lines.next().unwrap().starts_with("ip;mac;digi"));
         let row = lines.next().unwrap();
-        assert!(row.contains("192.168.1.50;00:40:9D:31:52:A8;oui;\"Digi Connect ME; rev B\""));
+        assert!(row.contains("192.168.1.50;00:40:9D:31:52:A8;oui;Digi;\"Digi Connect ME; rev B\""));
         assert!(row.contains(";non;"));
         assert!(row.contains("80 23"));
         assert!(row.ends_with(";addp"));

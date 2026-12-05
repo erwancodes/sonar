@@ -22,7 +22,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
-use crate::model::{format_mac, Device, Source};
+use crate::model::{format_mac, Device, Source, Vendor};
 
 pub const MAGIC: &[u8; 4] = b"DIGI";
 pub const MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 5, 128);
@@ -113,7 +113,7 @@ pub fn parse_response(buf: &[u8]) -> Option<Device> {
     }
     let end = (8 + h.len as usize).min(buf.len());
     let mut i = 8;
-    let mut d = Device { source: Source::Addp, is_digi: true, ..Default::default() };
+    let mut d = Device { source: Source::Addp, is_digi: true, vendor: Vendor::Digi, ..Default::default() };
     let mut has_ip = false;
 
     while i + 2 <= end {

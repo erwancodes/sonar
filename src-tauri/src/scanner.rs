@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 
 use crate::arp;
-use crate::model::{is_digi_mac, Device, Source};
+use crate::model::{is_digi_mac, vendor_of_mac, Device, Source};
 
 pub const PORTS: [u16; 4] = [80, 443, 22, 23];
 
@@ -67,6 +67,7 @@ async fn probe(ip: Ipv4Addr, timeout: Duration, use_arp: bool) -> Option<Device>
     Some(Device {
         ip: ip.to_string(),
         is_digi: mac.as_deref().is_some_and(is_digi_mac),
+        vendor: vendor_of_mac(mac.as_deref()),
         mac,
         open_ports: open,
         latency_ms: latency,
@@ -127,6 +128,7 @@ where
         for dev in alive.iter_mut().filter(|d| d.mac.is_none()) {
             if let Some(mac) = dev.ip.parse().ok().and_then(|ip: Ipv4Addr| table.get(&ip)) {
                 dev.is_digi = is_digi_mac(mac);
+                dev.vendor = vendor_of_mac(Some(mac));
                 dev.mac = Some(mac.clone());
                 on_device(dev.clone());
             }

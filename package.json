@@ -1,9 +1,9 @@
 {
   "name": "sonar",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Découverte d'appareils Digi (ADDP) et scan de sous-réseau pour Windows",
+  "description": "Découverte d'appareils Digi et Moxa, même hors plage, et scan de sous-réseau pour Windows",
   "license": "MIT",
   "scripts": {
     "dev": "vite",

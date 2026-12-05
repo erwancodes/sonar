@@ -1,12 +1,16 @@
 use serde::{Deserialize, Serialize};
 
-/// Un appareil trouvé, soit par ADDP, soit par le scan de sous-réseau.
+/// Un appareil trouvé par ADDP (Digi), par la découverte Moxa, par le scan de
+/// sous-réseau ou par le balayage ARP hors plage.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     pub ip: String,
     pub mac: Option<String>,
     pub is_digi: bool,
+    /// Fabricant reconnu (par le protocole qui a répondu ou par le préfixe MAC).
+    #[serde(default)]
+    pub vendor: Vendor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -28,6 +32,9 @@ pub struct Device {
     /// Interface locale par laquelle l'appareil a répondu.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Hors du sous-réseau de la carte qui l'a trouvé (balayage ARP).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off_subnet: Option<bool>,
     pub source: Source,
 }
 
@@ -36,7 +43,18 @@ pub struct Device {
 pub enum Source {
     #[default]
     Addp,
+    Moxa,
     Scan,
+    Arp,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Vendor {
+    Digi,
+    Moxa,
+    #[default]
+    Other,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,10 +76,29 @@ pub struct ScanDone {
 
 /// Préfixe OUI attribué à Digi International.
 pub const DIGI_OUIS: &[&str] = &["00:40:9D"];
+/// Préfixes OUI attribués à Moxa.
+pub const MOXA_OUIS: &[&str] = &["00:90:E8", "50:0B:88"];
+
+fn has_oui(mac: &str, ouis: &[&str]) -> bool {
+    let up = mac.to_ascii_uppercase().replace('-', ":");
+    ouis.iter().any(|oui| up.starts_with(oui))
+}
 
 pub fn is_digi_mac(mac: &str) -> bool {
-    let up = mac.to_ascii_uppercase().replace('-', ":");
-    DIGI_OUIS.iter().any(|oui| up.starts_with(oui))
+    has_oui(mac, DIGI_OUIS)
+}
+
+pub fn is_moxa_mac(mac: &str) -> bool {
+    has_oui(mac, MOXA_OUIS)
+}
+
+/// Fabricant d'après le préfixe MAC.
+pub fn vendor_of_mac(mac: Option<&str>) -> Vendor {
+    match mac {
+        Some(m) if is_digi_mac(m) => Vendor::Digi,
+        Some(m) if is_moxa_mac(m) => Vendor::Moxa,
+        _ => Vendor::Other,
+    }
 }
 
 pub fn format_mac(bytes: &[u8]) -> String {
@@ -81,6 +118,15 @@ mod tests {
         assert!(is_digi_mac("00:40:9d:12:34:56"));
         assert!(is_digi_mac("00-40-9D-12-34-56"));
         assert!(!is_digi_mac("00:11:22:33:44:55"));
+    }
+
+    #[test]
+    fn moxa_oui() {
+        assert!(is_moxa_mac("00:90:e8:11:22:33"));
+        assert!(is_moxa_mac("50-0B-88-11-22-33"));
+        assert_eq!(vendor_of_mac(Some("00:90:E8:00:00:01")), Vendor::Moxa);
+        assert_eq!(vendor_of_mac(Some("00:40:9D:00:00:01")), Vendor::Digi);
+        assert_eq!(vendor_of_mac(None), Vendor::Other);
     }
 
     #[test]

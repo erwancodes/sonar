@@ -4,10 +4,27 @@ import { DeviceTable, type Column } from "./components/DeviceTable";
 import { DetailPanel } from "./components/DetailPanel";
 import { AboutDialog, SettingsDialog } from "./components/Dialogs";
 import * as api from "./lib/api";
-import { DEFAULT_SETTINGS, deviceKey, homeInterface, type Device, type NetInterface, type ScanDone, type ScanProgress, type Settings, type Source } from "./lib/types";
+import {
+  countRanges,
+  DEFAULT_RANGES,
+  DEFAULT_SETTINGS,
+  deviceKey,
+  homeInterface,
+  storeOf,
+  vendorOf,
+  VENDOR_LABEL,
+  type Device,
+  type NetInterface,
+  type ScanDone,
+  type ScanProgress,
+  type Settings,
+  type Store,
+} from "./lib/types";
 
-const VERSION = "0.1.0";
-type Tab = "digi" | "scan";
+const VERSION = "0.2.0";
+const NPCAP_URL = "https://npcap.com/#download";
+type Tab = "digi" | "scan" | "deep";
+const STORE: Record<Tab, Store> = { digi: "addp", scan: "scan", deep: "arp" };
 
 function loadSettings(): Settings {
   try {
@@ -20,6 +37,22 @@ function loadSettings(): Settings {
 const secs = (ms: number) => `${(ms / 1000).toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 const stamp = () => new Date().toISOString().slice(0, 16).replace("T", "_").replace(":", "h");
+
+const vendorColumn = (width: string): Column => ({
+  id: "vendor",
+  label: "Marque",
+  value: (d) => VENDOR_LABEL[vendorOf(d)],
+  render: (d) => {
+    const v = vendorOf(d);
+    return v === "other" ? <span className="na">—</span> : <span className={`vendor vendor--${v}`}>{VENDOR_LABEL[v]}</span>;
+  },
+  width,
+});
+
+const duration = (n: number, pps: number) => {
+  const s = Math.ceil(n / pps);
+  return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`;
+};
 
 // Le tableau Digi met en avant la question qui compte : l'appareil est-il joignable depuis ce PC ?
 function makeDigiColumns(isOutside: (d: Device) => boolean, compact: boolean): Column[] {
@@ -35,12 +68,13 @@ function makeDigiColumns(isOutside: (d: Device) => boolean, compact: boolean): C
     return [
       { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "30%" },
       range,
-      { id: "model", label: "Modèle", value: (d) => d.model },
+      { id: "model", label: "Modèle", value: (d) => d.model ?? VENDOR_LABEL[vendorOf(d)] },
     ];
   }
   return [
-    { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "132px" },
+    { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: "166px" },
     range,
+    vendorColumn("84px"),
     { id: "model", label: "Modèle", value: (d) => d.model },
     { id: "mac", label: "MAC", value: (d) => d.mac, numeric: true, width: "164px" },
     { id: "dhcp", label: "DHCP", value: (d) => (d.dhcp == null ? null : d.dhcp ? "Oui" : "Non"), width: "72px" },
@@ -55,22 +89,39 @@ const scanColumns: Column[] = [
   {
     id: "kind",
     label: "Type",
-    value: (d) => (d.isDigi ? "Digi" : d.hostname ?? ""),
-    render: (d) => (d.isDigi ? <span className="digi-word">Digi</span> : d.hostname ?? <span className="na">—</span>),
+    value: (d) => VENDOR_LABEL[vendorOf(d)] || d.hostname || "",
+    render: (d) => {
+      const v = vendorOf(d);
+      return v !== "other" ? <span className={`vendor vendor--${v}`}>{VENDOR_LABEL[v]}</span> : d.hostname ?? <span className="na">—</span>;
+    },
     width: "14%",
   },
   { id: "ports", label: "Ports ouverts", value: (d) => (d.openPorts ?? []).join(", "), numeric: true },
   { id: "latency", label: "Latence", value: (d) => d.latencyMs, render: (d) => (d.latencyMs != null ? `${d.latencyMs} ms` : <span className="na">—</span>), numeric: true, width: "11%" },
 ];
 
+function makeDeepColumns(isOutside: (d: Device) => boolean, compact: boolean): Column[] {
+  const range: Column = {
+    id: "range",
+    label: "Plage",
+    value: (d) => (isOutside(d) ? "Hors plage" : "Votre réseau"),
+    render: (d) => (isOutside(d) ? <span className="tag tag--out">Hors plage</span> : <span className="tag">Votre réseau</span>),
+    width: compact ? "30%" : "128px",
+  };
+  const ip: Column = { id: "ip", label: "Adresse IP", value: (d) => d.ip, numeric: true, width: compact ? "34%" : "15%" };
+  if (compact) return [ip, range, vendorColumn("auto")];
+  return [ip, range, vendorColumn("12%"), { id: "mac", label: "MAC", value: (d) => d.mac, numeric: true, width: "21%" }, { id: "via", label: "Vu par", value: (d) => d.via }];
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("digi");
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [interfaces, setInterfaces] = useState<NetInterface[]>([]);
-  const [devices, setDevices] = useState<Record<Source, Map<string, Device>>>({ addp: new Map(), scan: new Map() });
-  const [running, setRunning] = useState<Source | null>(null);
+  const [devices, setDevices] = useState<Record<Store, Map<string, Device>>>({ addp: new Map(), scan: new Map(), arp: new Map() });
+  const [running, setRunning] = useState<Store | null>(null);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
-  const [done, setDone] = useState<Partial<Record<Source, ScanDone>>>({});
+  const [done, setDone] = useState<Partial<Record<Store, ScanDone>>>({});
+  const [npcap, setNpcap] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -95,6 +146,7 @@ export default function App() {
 
   // Interfaces et préfixe par défaut
   useEffect(() => {
+    api.npcapStatus().then(setNpcap);
     api.listInterfaces().then((list) => {
       setInterfaces(list);
       setPrefix((p) => p || (list.find((i) => i.ip === settings.interfaceIp) ?? list.find((i) => !i.linkLocal) ?? list[0])?.prefix || "192.168.1");
@@ -110,14 +162,15 @@ export default function App() {
       .subscribe({
         onDevice: (d) =>
           setDevices((prev) => {
-            const next = new Map(prev[d.source]);
+            const store = storeOf(d.source);
+            const next = new Map(prev[store]);
             const key = deviceKey(d);
             next.set(key, { ...next.get(key), ...d });
-            return { ...prev, [d.source]: next };
+            return { ...prev, [store]: next };
           }),
         onProgress: (p) => setProgress(p),
         onDone: (r) => {
-          setDone((prev) => ({ ...prev, [r.source]: r }));
+          setDone((prev) => ({ ...prev, [storeOf(r.source)]: r }));
           setRunning(null);
         },
       })
@@ -140,7 +193,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const source: Source = tab === "digi" ? "addp" : "scan";
+  const source = STORE[tab];
   const list = useMemo(() => [...devices[source].values()], [devices, source]);
   const selectedDevice = selected ? devices[source].get(selected) ?? null : null;
   const lastDone = done[source];
@@ -182,7 +235,28 @@ export default function App() {
     }
   }, [running, prefix, settings]);
 
-  // Captures du README, en mode démo seulement : ?shot=digi | scan | panel, &theme=light | dark
+  const deep = useCallback(async () => {
+    if (running === "arp") {
+      await api.cancelScan();
+      return;
+    }
+    if (running) return;
+    setError(null);
+    setSelected(null);
+    setDevices((p) => ({ ...p, arp: new Map() }));
+    setDone((p) => ({ ...p, arp: undefined }));
+    setProgress({ done: 0, total: countRanges(settings.deepRanges) ?? 0 });
+    setRunning("arp");
+    try {
+      await api.deepScan(settings.deepRanges, settings.deepPps, settings.interfaceIp);
+    } catch (e) {
+      setError(String(e));
+      setRunning(null);
+      setProgress(null);
+    }
+  }, [running, settings]);
+
+  // Captures du README, en mode démo seulement : ?shot=digi | scan | deep | panel[&ip=...], &theme=light | dark
   const shot = useRef(api.isTauri ? null : new URLSearchParams(location.search).get("shot"));
   if (shot.current) document.documentElement.classList.add("still");
   useEffect(() => {
@@ -192,6 +266,10 @@ export default function App() {
       shot.current = null;
       setTab("scan");
       void scan();
+    } else if (s === "deep") {
+      shot.current = null;
+      setTab("deep");
+      void deep();
     } else if (s === "digi" || s === "panel") {
       shot.current = s === "panel" ? "select" : null;
       void discover();
@@ -201,8 +279,10 @@ export default function App() {
   useEffect(() => {
     if (shot.current === "select" && done.addp) {
       shot.current = null;
-      const first = [...devices.addp.keys()][0];
-      if (first) setSelected(first);
+      const ip = new URLSearchParams(location.search).get("ip");
+      const keys = [...devices.addp.entries()];
+      const pick = keys.find(([, d]) => d.ip === ip)?.[0] ?? keys[0]?.[0];
+      if (pick) setSelected(pick);
     }
   }, [done.addp, devices.addp]);
 
@@ -211,7 +291,7 @@ export default function App() {
   const doExport = async () => {
     const shown = filter.trim() ? list.filter((d) => JSON.stringify(d).toLowerCase().includes(filter.trim().toLowerCase())) : list;
     try {
-      const path = await api.exportCsv(shown, `sonar-${tab === "digi" ? "digi" : prefix}-${stamp()}.csv`);
+      const path = await api.exportCsv(shown, `sonar-${tab === "digi" ? "decouverte" : tab === "deep" ? "hors-plage" : prefix}-${stamp()}.csv`);
       if (path) {
         setExported(path);
         window.setTimeout(() => setExported(null), 3000);
@@ -228,21 +308,29 @@ export default function App() {
   };
 
 
-  const digiCount = list.filter((d) => d.isDigi).length;
-  const isOutside = (d: Device) => !homeInterface(d.ip, interfaces);
+  const digiCount = list.filter((d) => vendorOf(d) === "digi").length;
+  const moxaCount = list.filter((d) => vendorOf(d) === "moxa").length;
+  const isOutside = (d: Device) => (d.offSubnet != null ? d.offSubnet : !homeInterface(d.ip, interfaces));
+  const deepTotal = countRanges(settings.deepRanges);
   const outside = list.filter(isOutside).length;
   const isRunning = running === source;
   const hasRun = isRunning || !!lastDone;
   const dash = "–";
 
-  const title = tab === "digi" ? "Appareils Digi" : "Scan réseau";
+  const title = tab === "digi" ? "Digi et Moxa" : tab === "deep" ? "Hors plage" : "Scan réseau";
   const status =
     tab === "digi"
       ? isRunning
-        ? `Écoute ADDP en cours sur ${plural(activeIfaces.length, "interface", "interfaces")}…`
+        ? `Écoute ADDP et Moxa en cours sur ${plural(activeIfaces.length, "interface", "interfaces")}…`
         : lastDone
-          ? `${plural(list.length, "appareil trouvé", "appareils trouvés")} en ${secs(lastDone.elapsedMs)}, par multicast sur ${plural(activeIfaces.length, "interface", "interfaces")}.`
-          : "Aucune découverte lancée. La requête part sur toutes les interfaces actives."
+          ? `${plural(list.length, "appareil trouvé", "appareils trouvés")} en ${secs(lastDone.elapsedMs)}, par broadcast sur ${plural(activeIfaces.length, "interface", "interfaces")}.`
+          : "Aucune découverte lancée. Les requêtes Digi et Moxa partent sur toutes les interfaces actives."
+      : tab === "deep"
+        ? isRunning
+          ? `${(progress?.done ?? 0).toLocaleString("fr-FR")} adresses sur ${(progress?.total ?? 0).toLocaleString("fr-FR")} interrogées en ARP…`
+          : lastDone
+            ? `${plural(list.length, "appareil a répondu", "appareils ont répondu")}, dont ${outside} hors plage, en ${secs(lastDone.elapsedMs)}.`
+            : "Une requête ARP vers chaque adresse des plages choisies, quelle que soit l'IP de ce PC."
       : isRunning
         ? `${progress?.done ?? 0} adresses sur 254 sondées sur ${prefix}.0/24…`
         : lastDone
@@ -252,14 +340,25 @@ export default function App() {
   const kpis: Array<{ label: string; value: string | number; note: string }> =
     tab === "digi"
       ? [
-          { label: "Appareils Digi", value: hasRun ? list.length : dash, note: hasRun ? "dédoublonnés par MAC" : "pas encore d'écoute" },
-          { label: "Hors de votre sous-réseau", value: hasRun ? outside : dash, note: "joignables seulement par ADDP" },
-          { label: "Interfaces écoutées", value: activeIfaces.length || dash, note: activeIfaces.map((i) => i.name).join(", ") || "aucune interface active" },
-          { label: "Durée d'écoute", value: lastDone ? secs(lastDone.elapsedMs) : dash, note: `délai réglé à ${secs(settings.addpTimeoutMs)}` },
+          { label: "Digi", value: hasRun ? digiCount : dash, note: hasRun ? "par ADDP, dédoublonnés par MAC" : "pas encore d'écoute" },
+          { label: "Moxa", value: hasRun ? moxaCount : dash, note: "par la recherche UDP 4800" },
+          { label: "Hors de votre sous-réseau", value: hasRun ? outside : dash, note: "à mettre dans votre plage pour les ouvrir" },
+          { label: "Durée d'écoute", value: lastDone ? secs(lastDone.elapsedMs) : dash, note: `${plural(activeIfaces.length, "interface", "interfaces")}, délai ${secs(settings.addpTimeoutMs)}` },
         ]
+      : tab === "deep"
+        ? [
+            { label: "Hors plage", value: hasRun ? outside : dash, note: "IP sur aucune plage de ce PC" },
+            { label: "Digi et Moxa", value: hasRun ? digiCount + moxaCount : dash, note: hasRun ? `${digiCount} Digi, ${moxaCount} Moxa, par leur MAC` : "reconnus par leur MAC" },
+            {
+              label: "Adresses interrogées",
+              value: isRunning && progress ? progress.done.toLocaleString("fr-FR") : lastDone && deepTotal ? deepTotal.toLocaleString("fr-FR") : dash,
+              note: deepTotal ? `${deepTotal.toLocaleString("fr-FR")} au total, ${settings.deepPps} par seconde` : "plages invalides",
+            },
+            { label: "Durée", value: lastDone ? secs(lastDone.elapsedMs) : dash, note: deepTotal ? `environ ${duration(deepTotal, settings.deepPps)} par carte` : "—" },
+          ]
       : [
           { label: "Hôtes actifs", value: hasRun ? list.length : dash, note: "sur 254 adresses" },
-          { label: "Digi repérés", value: hasRun ? digiCount : dash, note: "par leur MAC 00:40:9D" },
+          { label: "Digi et Moxa repérés", value: hasRun ? digiCount + moxaCount : dash, note: "par leur MAC" },
           {
             label: "Adresses sondées",
             value: isRunning && progress ? progress.done : lastDone ? 254 : dash,
@@ -284,7 +383,8 @@ export default function App() {
         <nav className="nav" role="tablist" aria-label="Mode" aria-orientation="vertical">
           {(
             [
-              ["digi", "Appareils Digi", devices.addp.size],
+              ["digi", "Digi et Moxa", devices.addp.size],
+              ["deep", "Hors plage", devices.arp.size],
               ["scan", "Scan réseau", devices.scan.size],
             ] as const
           ).map(([id, label, n]) => (
@@ -339,16 +439,27 @@ export default function App() {
             {tab === "digi" ? (
               <>
                 <p className="action__text">
-                  Requête ADDP en multicast vers 224.0.5.128, port UDP 2362. Les Digi répondent même avec une IP hors de votre plage.
+                  ADDP vers 224.0.5.128 (UDP 2362) pour les Digi, recherche UDP 4800 pour les Moxa. Ils répondent même avec une IP hors de votre plage.
                 </p>
                 <RunButton
-                  label={lastDone ? "Relancer la découverte" : "Découvrir les Digi"}
+                  label={lastDone ? "Relancer la découverte" : "Découvrir Digi et Moxa"}
                   runningLabel="Écoute en cours…"
                   running={running === "addp"}
                   onClick={discover}
                   durationMs={settings.addpTimeoutMs}
                 />
               </>
+            ) : tab === "deep" ? (
+              <DeepForm
+                ranges={settings.deepRanges}
+                setRanges={(r) => setSettings((s) => ({ ...s, deepRanges: r }))}
+                total={deepTotal}
+                pps={settings.deepPps}
+                npcap={npcap}
+                running={running === "arp"}
+                progress={progress}
+                onRun={deep}
+              />
             ) : (
               <ScanForm prefix={prefix} setPrefix={setPrefix} interfaces={interfaces} running={running === "scan"} progress={progress} onScan={scan} />
             )}
@@ -379,7 +490,7 @@ export default function App() {
             </button>
           </div>
 
-          {tab === "scan" && running === "scan" && progress && (
+          {tab !== "digi" && running === source && progress && progress.total > 0 && (
             <div className="progress" role="progressbar" aria-label="Avancement du scan" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
               <span style={{ transform: `scaleX(${progress.done / progress.total})` }} />
             </div>
@@ -393,12 +504,12 @@ export default function App() {
           {list.length > 0 ? (
             <DeviceTable
               devices={list}
-              columns={tab === "digi" ? makeDigiColumns(isOutside, !!selectedDevice) : scanColumns}
+              columns={tab === "digi" ? makeDigiColumns(isOutside, !!selectedDevice) : tab === "deep" ? makeDeepColumns(isOutside, !!selectedDevice) : scanColumns}
               filter={filter}
               selectedKey={selected}
               onSelect={(d) => setSelected(deviceKey(d))}
               onOpen={openDevice}
-              caption={tab === "digi" ? "Appareils Digi découverts par ADDP" : `Hôtes actifs sur ${prefix}.0/24`}
+              caption={tab === "digi" ? "Appareils Digi et Moxa découverts" : tab === "deep" ? "Appareils qui ont répondu en ARP" : `Hôtes actifs sur ${prefix}.0/24`}
             />
           ) : (
             <EmptyState
@@ -406,14 +517,16 @@ export default function App() {
               running={isRunning}
               lastDone={lastDone}
               prefix={prefix}
-              onRetry={tab === "digi" ? discover : scan}
-              onScanTab={() => switchTab("scan")}
+              onRetry={tab === "digi" ? discover : tab === "deep" ? deep : scan}
+              onScanTab={() => switchTab("deep")}
             />
           )}
         </section>
       </main>
 
-      {selectedDevice && <DetailPanel device={selectedDevice} interfaces={interfaces} onClose={() => setSelected(null)} onOpen={openDevice} />}
+      {selectedDevice && (
+        <DetailPanel device={selectedDevice} interfaces={interfaces} outside={isOutside(selectedDevice)} onClose={() => setSelected(null)} onOpen={openDevice} />
+      )}
 
       {dialog === "settings" && (
         <SettingsDialog
@@ -445,7 +558,7 @@ function EmptyState({ tab, running, lastDone, prefix, onRetry, onScanTab }: Empt
   if (running) {
     return (
       <div className="empty">
-        <h2 className="empty__title">{tab === "digi" ? "Écoute des réponses…" : "Sondage des 254 adresses…"}</h2>
+        <h2 className="empty__title">{tab === "digi" ? "Écoute des réponses…" : tab === "deep" ? "Interrogation des plages…" : "Sondage des 254 adresses…"}</h2>
         <p className="empty__text">Les appareils s'ajoutent au tableau dès qu'ils répondent.</p>
       </div>
     );
@@ -454,11 +567,13 @@ function EmptyState({ tab, running, lastDone, prefix, onRetry, onScanTab }: Empt
   if (lastDone && lastDone.count === 0) {
     return (
       <div className="empty">
-        <h2 className="empty__title">{tab === "digi" ? "Aucun Digi n'a répondu" : "Aucun hôte actif"}</h2>
+        <h2 className="empty__title">{tab === "digi" ? "Aucun Digi ni Moxa n'a répondu" : tab === "deep" ? "Aucune réponse ARP" : "Aucun hôte actif"}</h2>
         <p className="empty__text">
           {tab === "digi"
-            ? `Rien en ${secs(lastDone.elapsedMs)}. Branchez de préférence le PC en câble sur le même switch que le Digi : en Wi-Fi, beaucoup de box ne relaient pas la requête ADDP (UDP 2362) vers leurs ports Ethernet. Vérifiez aussi que Sonar est autorisé dans le pare-feu Windows, réseaux publics compris. Le scan réseau, lui, repère les Digi de votre plage par leur MAC.`
-            : `Personne n'a répondu sur ${prefix}.1 à .254. Vérifiez le préfixe, ou que ce PC est bien branché sur ce réseau.`}
+            ? `Rien en ${secs(lastDone.elapsedMs)}. Certains Digi ne répondent pas à ADDP, ou la box ne relaie pas ces requêtes en Wi-Fi. La recherche hors plage interroge chaque adresse en ARP : un appareil y répond même s'il est dans une autre plage.`
+            : tab === "deep"
+              ? "Personne n'a répondu sur ces plages. Branchez le PC en câble sur le même switch que l'appareil, ou ajoutez la plage de son IP d'usine (192.168.127.0/24 chez Moxa)."
+              : `Personne n'a répondu sur ${prefix}.1 à .254. Vérifiez le préfixe, ou que ce PC est bien branché sur ce réseau.`}
         </p>
         {lastDone.errors.length > 0 && (
           <ul className="errors">
@@ -473,7 +588,7 @@ function EmptyState({ tab, running, lastDone, prefix, onRetry, onScanTab }: Empt
           </button>
           {tab === "digi" && (
             <button type="button" className="btn btn--line" onClick={onScanTab}>
-              Passer au scan réseau
+              Chercher hors plage
             </button>
           )}
         </div>
@@ -484,19 +599,27 @@ function EmptyState({ tab, running, lastDone, prefix, onRetry, onScanTab }: Empt
   const steps =
     tab === "digi"
       ? [
-          ["Une requête par carte réseau", "Sonar envoie la requête ADDP en multicast sur chaque interface active, puis la renvoie 250 ms plus tard."],
-          ["Les Digi répondent", "Chacun donne son IP, sa MAC, son modèle, son firmware et sa configuration réseau, même hors de votre sous-réseau."],
+          ["Deux requêtes par carte réseau", "ADDP pour les Digi (UDP 2362) et la recherche Moxa (UDP 4800), en broadcast sur chaque interface active."],
+          ["Les appareils répondent", "Les Digi donnent IP, MAC, modèle, firmware et configuration. Les Moxa donnent leur IP et leur MAC, même hors de votre plage."],
           ["Vous agissez", "Cliquez sur une ligne pour le détail, ouvrez l'interface web ou copiez l'adresse. Exportez la liste en CSV pour Excel."],
         ]
+      : tab === "deep"
+        ? [
+            ["Une question par adresse", "Sonar demande en ARP « qui a cette IP ? » pour chaque adresse des plages, directement sur la carte réseau, sans route ni passerelle."],
+            ["Tout appareil branché répond", "L'ARP passe sous l'IP : un Digi en 10.0.0.20 répond à un PC en 192.168.1.13, s'ils partagent le même câble ou switch."],
+            ["Vous le rendez joignable", "Ouvrez la ligne : Sonar donne la commande pour ajouter une IP de sa plage à votre carte, le temps de le configurer."],
+          ]
       : [
           ["254 adresses à la fois", `Ping ICMP de ${prefix || "…"}.1 à ${prefix || "…"}.254, toutes les adresses en parallèle.`],
           ["Ports et MAC", "Test des ports TCP 80, 443, 22 et 23, puis lecture de la table ARP de Windows pour les adresses MAC."],
-          ["Les Digi ressortent", "Les MAC du préfixe 00:40:9D sont marquées d'un point vert dans la liste."],
+          ["Digi et Moxa ressortent", "Les MAC Digi (00:40:9D) et Moxa (00:90:E8) sont marquées d'un point dans la liste."],
         ];
 
   return (
     <div className="empty">
-      <h2 className="empty__title">{tab === "digi" ? "Le tableau se remplit au fil des réponses" : "Un /24 entier en moins de cinq secondes"}</h2>
+      <h2 className="empty__title">
+        {tab === "digi" ? "Le tableau se remplit au fil des réponses" : tab === "deep" ? "Trouver un appareil dont on ne connaît pas l'IP" : "Un /24 entier en moins de cinq secondes"}
+      </h2>
       <ol className="steps">
         {steps.map(([head, text], i) => (
           <li key={head} className="step">
@@ -559,6 +682,76 @@ function ScanForm({ prefix, setPrefix, interfaces, running, progress, onScan }: 
             ))}
           </div>
         )
+      )}
+    </form>
+  );
+}
+
+type DeepFormProps = {
+  ranges: string;
+  setRanges: (r: string) => void;
+  total: number | null;
+  pps: number;
+  npcap: string | null;
+  running: boolean;
+  progress: ScanProgress | null;
+  onRun: () => void;
+};
+
+const PRESETS: Array<[string, string]> = [
+  ["Plages privées", DEFAULT_RANGES],
+  ["Usine Moxa", "192.168.127.0/24"],
+  ["Lien local", "169.254.0.0/16"],
+];
+
+function DeepForm({ ranges, setRanges, total, pps, npcap, running, progress, onRun }: DeepFormProps) {
+  if (npcap) {
+    return (
+      <div className="scan-form">
+        <p className="action__text">
+          La recherche hors plage parle ARP directement à la carte réseau. Il lui faut Npcap, le pilote de capture gratuit utilisé par Wireshark. Cochez « WinPcap API-compatible
+          Mode » à l'installation, puis relancez Sonar.
+        </p>
+        <RunButton label="Télécharger Npcap" running={false} onClick={() => api.openUrl(NPCAP_URL)} />
+      </div>
+    );
+  }
+  const valid = total != null && total <= 1 << 22;
+  return (
+    <form
+      className="scan-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid || running) onRun();
+      }}
+    >
+      <div className="scan-form__row">
+        <label className="prefix prefix--wide">
+          <span className="sr-only">Plages à interroger</span>
+          <input value={ranges} onChange={(e) => setRanges(e.target.value)} spellCheck={false} aria-invalid={!valid} disabled={running} />
+        </label>
+        <RunButton
+          type="submit"
+          label="Chercher"
+          runningLabel="Arrêter"
+          running={running}
+          disabled={!valid && !running}
+          progress={running && progress && progress.total ? progress.done / progress.total : null}
+        />
+      </div>
+      {!valid ? (
+        <p className="scan-form__hint">Des plages séparées par des virgules : 10.0.0.0/16, 192.168.127.0/24 ou 10.1.1.1-10.1.1.50. Quatre millions d'adresses au plus.</p>
+      ) : (
+        <div className="chips" aria-label="Plages prêtes à l'emploi">
+          {PRESETS.map(([label, value]) => (
+            <button key={label} type="button" className="chip" aria-pressed={ranges === value} disabled={running} onClick={() => setRanges(value)}>
+              {label}
+            </button>
+          ))}
+          <span className="chips__note num">
+            {total.toLocaleString("fr-FR")} adresses, environ {duration(total, pps)}
+          </span>
+        </div>
       )}
     </form>
   );

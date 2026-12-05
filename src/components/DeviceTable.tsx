@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Device } from "../lib/types";
-import { deviceKey, ipToNumber } from "../lib/types";
+import { deviceKey, ipToNumber, vendorOf, VENDOR_LABEL } from "../lib/types";
 
 export type Column = {
   id: string;
@@ -47,7 +47,7 @@ export function DeviceTable({ devices, columns, filter, selectedKey, onSelect, o
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr>
-            <th className="devices__dot" aria-label="Digi" />
+            <th className="devices__dot" aria-label="Marque" />
             {columns.map((c) => {
               const active = sort.id === c.id;
               return (
@@ -79,7 +79,7 @@ export function DeviceTable({ devices, columns, filter, selectedKey, onSelect, o
                   }
                 }}
               >
-                <td className="devices__dot">{d.isDigi && <span className="dot" title="Appareil Digi" />}</td>
+                <td className="devices__dot">{vendorOf(d) !== "other" && <span className={`dot dot--${vendorOf(d)}`} title={`Appareil ${VENDOR_LABEL[vendorOf(d)]}`} />}</td>
                 {columns.map((c) => (
                   <td key={c.id} className={c.numeric ? "num" : undefined} title={c.value(d) != null && c.value(d) !== "" ? String(c.value(d)) : undefined}>
                     {c.render ? c.render(d) : c.value(d) != null && c.value(d) !== "" ? c.value(d) : <span className="na">—</span>}

@@ -1,6 +1,6 @@
 [package]
 name = "sonar"
-version = "0.1.1"
+version = "0.2.0"
 description = "Découverte d'appareils Digi (ADDP) et scan de sous-réseau pour Windows"
 authors = ["Erwan"]
 license = "MIT"
@@ -33,6 +33,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
 ] }
 
 [profile.release]
